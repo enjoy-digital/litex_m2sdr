@@ -1636,8 +1636,12 @@ static void info(void)
         printf("AD9361 Presence    : %s\n", ad9361_present ? "Yes" : "No");
         if (ad9361_present) {
             printf("AD9361 Product ID  : %04x \n", product_id);
-            printf("AD9361 Temperature : %0.1f °C\n",
-                (double)DIV_ROUND_CLOSEST(m2sdr_ad9361_spi_read(handle, REG_TEMPERATURE) * 1000000, 1140)/1000);
+            /* The sensor runs on the AuxADC, which stays powered down until m2sdr_rf initializes the RFIC. */
+            if (m2sdr_ad9361_spi_read(handle, REG_AUXADC_CONFIG) & AUXADC_POWER_DOWN)
+                printf("AD9361 Temperature : n/a (RFIC not initialized, run m2sdr_rf)\n");
+            else
+                printf("AD9361 Temperature : %0.1f °C\n",
+                    (double)DIV_ROUND_CLOSEST(m2sdr_ad9361_spi_read(handle, REG_TEMPERATURE) * 1000000, 1140)/1000);
         }
     }
 
