@@ -1653,11 +1653,36 @@ static void info(void)
     time_t seconds = ts / 1000000000ULL;
     uint32_t ms    = (ts % 1000000000ULL) / 1000000;
     struct tm tm;
-    localtime_r(&seconds, &tm);
+    gmtime_r(&seconds, &tm);
     char time_str[64];
     strftime(time_str, sizeof(time_str), "%Y-%m-%d %H:%M:%S", &tm);
-    printf("Board Time : %s.%03u\n", time_str, ms);
+    printf("Board Time : %s.%03u UTC\n", time_str, ms);
 
+    m2sdr_close_dev(conn);
+}
+
+/* The board time counts from FPGA power-on until set; set it from the host's UTC clock. */
+static void time_set(void)
+{
+    struct m2sdr_dev *conn = m2sdr_open_dev();
+    struct timespec host;
+    uint64_t board_ns = 0;
+    int64_t host_ns;
+    int rc;
+
+    clock_gettime(CLOCK_REALTIME, &host);
+    rc = m2sdr_set_time(conn, (uint64_t)host.tv_sec * 1000000000ULL + (uint64_t)host.tv_nsec);
+    if (rc == M2SDR_ERR_OK)
+        rc = m2sdr_get_time(conn, &board_ns);
+    clock_gettime(CLOCK_REALTIME, &host);
+    if (rc != M2SDR_ERR_OK) {
+        fprintf(stderr, "Could not set the board time: %s%s\n", m2sdr_strerror(rc),
+            rc == M2SDR_ERR_STATE ? " (Ethernet PTP disciplines the board time)" : "");
+        exit(1);
+    }
+    host_ns = (int64_t)host.tv_sec * 1000000000LL + host.tv_nsec;
+    printf("Board time set from the host clock (board - host after readback: %+.3f ms).\n",
+        (double)((int64_t)board_ns - host_ns) / 1e6);
     m2sdr_close_dev(conn);
 }
 
@@ -4540,6 +4565,8 @@ static void help(void)
            "      Discover reachable PCIe and configured Ethernet boards.\n"
            "  info | show-info\n"
            "      Show board information.\n"
+           "  time-set\n"
+           "      Set the board time from the host's UTC clock (it counts from FPGA power-on until set).\n"
            "  reg-read OFFSET\n"
            "      Read an FPGA register.\n"
            "  reg-write OFFSET VALUE\n"
@@ -4836,6 +4863,8 @@ int main(int argc, char **argv)
         list_devices();
     else if (cmd_is(cmd, "info", "show-info"))
         info();
+    else if (cmd_is(cmd, "time_set", "time-set"))
+        time_set();
 
     /* PTP cmds. */
     else if (cmd_is(cmd, "ptp_status", "ptp-status"))
