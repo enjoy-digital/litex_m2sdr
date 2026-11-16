@@ -100,6 +100,7 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 **Ethernet Host Link**
 - Added hardware timed TX over Ethernet (capability bit `eth_tx_header`) and RX timestamps on the raw UDP stream: the gateware finds the TX header at the start of a datagram, and `libm2sdr` aligns its RX buffers on the frames of the FPGA, through lost datagrams.
+- Added hardware RX timestamps and hardware timed TX to the SoapySDR driver over Ethernet (raw UDP): buffers aligned on the frames of the FPGA, TX paced on the transmit times. Measured the delay to the antenna on this link.
 - Qualified 1000BASE-X at `116 MB/s` in full duplex (2T2R `14.5 MSPS` in SC16, `29 MSPS` in SC8).
 - Added flow control of the Ethernet TX stream (capability bit `eth_tx_status`): the gateware gives the level of its TX FIFO and the datagrams it dropped, and `libm2sdr` holds `m2sdr_sync_tx()` and `m2sdr_submit_buffer()` back on that level, so the host sends at the rate of the sample clock of the board and no datagram is dropped. Without it, `m2sdr_play` and `m2sdr_gen` sent as fast as the host could and the signal was sent in pieces.
 - With an older gateware, `m2sdr_play` sends at the sample rate on the clock of the host, from the SigMF metadata or `--sample-rate`.
