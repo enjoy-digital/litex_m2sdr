@@ -19,6 +19,7 @@ from litex_m2sdr        import _io_baseboard
 from litex_m2sdr.boards import BOARD_NAMES, get_board, load_board_module
 from litex_m2sdr.soc    import *
 from litex_m2sdr.soc    import BaseSoC, get_rfic_clk_freq, get_eth_phy_kwargs
+from litex_m2sdr.gateware.dfx import DEFAULT_DFX_PBLOCK, validate_dfx_pblock
 
 from litex_m2sdr.software import generate_litepcie_software
 
@@ -99,6 +100,12 @@ def main():
     parser.add_argument("--csr-csv",          default="scripts/csr.csv", help="CSR map (csv) of the build.")
     parser.add_argument("--software-dir",     default=SOFTWARE_DIR,      help="Software directory receiving the generated headers (kernel/csr.h, soc.h, mem.h).")
     parser.add_argument("--without-jtagbone", action="store_true",       help="Disable JTAGBone support.")
+
+    # Dynamic Function eXchange parameters.
+    parser.add_argument("--with-dfx", action="store_true",
+        help="Build the RFIC-plane datapath (add_rfic_datapath) as a Vivado Dynamic Function eXchange partition.")
+    parser.add_argument("--dfx-pblock", default=DEFAULT_DFX_PBLOCK, type=validate_dfx_pblock,
+        help="SLICE range reserved for the RFIC datapath DFX partition (default: clock region X1Y1).")
 
     # RFIC parameters.
     parser.add_argument("--with-rfic-oversampling", action="store_true", help="Double the RFIC clock to enable the oversampling mode.")
@@ -237,6 +244,8 @@ def main():
 
         # RFIC.
         with_rfic_oversampling = args.with_rfic_oversampling,
+        with_dfx               = args.with_dfx,
+        dfx_pblock             = args.dfx_pblock,
 
         # PCIe.
         with_pcie     = args.with_pcie,
@@ -355,6 +364,8 @@ def main():
                 r += f"_{args.wr_cpu_boot}"
         if args.with_rfic_oversampling:
             r += "_rfic_oversampling"
+        if args.with_dfx:
+            r += "_dfx"
         if args.without_jtagbone:
             r += "_no_jtagbone"
         if args.toolchain != board.toolchains[0]:

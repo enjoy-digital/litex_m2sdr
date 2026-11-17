@@ -44,7 +44,9 @@ class Capability(LiteXModule):
         board_id=0, board_revision=0, rfic_type=0, rfic_count=1, fpga_index=0, sample_bits=12,
         rfic_streams=1,
         # PCIe DMAs.
-        pcie_dmas=1):
+        pcie_dmas=1,
+        # Dynamic Function eXchange.
+        dfx_enabled=False):
 
         # API Version.
         # ------------
@@ -88,6 +90,8 @@ class Capability(LiteXModule):
                 description="Ethernet sample streams over RDMA (RoCEv2 SEND messages, eth_rdma) are present."),
             CSRField("eth_rdma_tx_rc", size=1, offset=18, reset=int(eth_rdma_tx_rc),
                 description="RDMA TX stream of the host on a Reliable Connection queue pair (else Unreliable Connection)."),
+            CSRField("dfx", size=1, offset=19, reset=int(dfx_enabled),
+                description="TX/RX datapath Dynamic Function eXchange is present."),
             # Reserved bits for future features.
         ], description="Hardware feature presence bitfield.")
 
