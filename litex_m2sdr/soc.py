@@ -1436,6 +1436,7 @@ class BaseSoC(SoCMini):
             isolate           = self.icap.isolate,
             default_rm_source = os.path.join(dfx_dir, "m2sdr_dfx_datapath_passthrough.v"),
             data_width        = data_width,
+            time              = self.time_gen.time,
         )
         add_dfx_build_commands(
             platform            = platform,
@@ -1449,6 +1450,20 @@ class BaseSoC(SoCMini):
             rfic_source.connect(self.rfic_dfx.rx_sink),
             self.rfic_dfx.rx_source.connect(rx_sink),
         ]
+        # Side band: DMA1 to and from the RM (--with-dfx reserves it). Without PCIe, the host never
+        # sends and RM results are discarded.
+        if hasattr(self, "pcie_dma1"):
+            self.comb += [
+                self.pcie_dma1.source.connect(self.rfic_dfx.sb_sink),
+                self.rfic_dfx.sb_source.connect(self.pcie_dma1.sink),
+            ]
+        else:
+            self.comb += self.rfic_dfx.sb_source.ready.eq(1)
+        n = 2 # Further DMA channels: looped back to the host, as in add_rfic_datapath().
+        while hasattr(self, f"pcie_dma{n}"):
+            pcie_dma = getattr(self, f"pcie_dma{n}")
+            self.comb += pcie_dma.source.connect(pcie_dma.sink)
+            n += 1
 
     # RFIC Chains ----------------------------------------------------------------------------------
 
