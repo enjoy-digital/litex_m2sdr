@@ -46,7 +46,7 @@ Bank `capability`.
 | Register | Offset | Bits | Access | Description |
 |----------------------------|-------------|--------|---------|----------------------------------------|
 | `api_version` | `0x0000` | 32 | ro | API Version of the gateware (e.g., 0x0100 for v1.0). |
-| `features` | `0x0004` | 19 | ro | Hardware feature presence bitfield. |
+| `features` | `0x0004` | 20 | ro | Hardware feature presence bitfield. |
 | `pcie_config` | `0x0008` | 7 | ro | PCIe configuration. Valid only if features.pcie is set. |
 | `eth_config` | `0x000c` | 4 | ro | Ethernet configuration. Valid only if features.eth is set. |
 | `sata_config` | `0x0010` | 4 | ro | SATA configuration. Valid only if features.sata is set. |
@@ -78,6 +78,7 @@ Fields of `features`:
 | `tx_loss_` `counters` | 16 | TX losses before the gate are counted: header tx_resyncs, Ethernet MAC receive errors (eth_tx_status). |
 | `eth_rdma` | 17 | Ethernet sample streams over RDMA (RoCEv2 SEND messages, eth_rdma) are present. |
 | `eth_rdma_tx_rc` | 18 | RDMA TX stream of the host on a Reliable Connection queue pair (else Unreliable Connection). |
+| `dfx` | 19 | TX/RX datapath Dynamic Function eXchange is present. |
 
 Fields of `pcie_config`:
 
