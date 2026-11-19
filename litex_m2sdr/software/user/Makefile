@@ -119,7 +119,7 @@ LIBM2SDR_SHARED = libm2sdr/$(LIBM2SDR_SONAME) libm2sdr/libm2sdr.so
 PROGS    = $(BINARIES) $(LIBM2SDR_STATIC) $(LIBM2SDR_SHARED)
 EXAMPLES = ../../doc/libm2sdr/example_sync_rx ../../doc/libm2sdr/example_sync_tx \
            ../../doc/libm2sdr/example_tone_tx ../../doc/libm2sdr/example_rx_n
-TEST_PROGS = tests/test_libm2sdr tests/test_m2sdr_sigmf tests/test_sigmf_capture_smoke tests/test_sigmf_cli tests/test_m2sdr_sata_cli tests/test_m2sdr_sata_hostio tests/test_m2sdr_host_queue tests/test_m2sdr_flash tests/test_si5351_trim tests/test_liteeth_udp_frame_sync tests/test_liteeth_udp_port tests/test_m2sdr_cal tests/test_m2sdr_analysis tests/test_m2sdr_fm
+TEST_PROGS = tests/test_libm2sdr tests/test_m2sdr_sigmf tests/test_sigmf_capture_smoke tests/test_sigmf_cli tests/test_m2sdr_sata_cli tests/test_m2sdr_sata_hostio tests/test_m2sdr_host_queue tests/test_m2sdr_flash tests/test_m2sdr_ad9361_spi tests/test_si5351_trim tests/test_liteeth_udp_frame_sync tests/test_liteeth_udp_port tests/test_m2sdr_cal tests/test_m2sdr_analysis tests/test_m2sdr_fm
 TEST_PROGS += tests/test_m2sdr_analysis_monitoring
 TEST_PROGS += tests/test_m2sdr_analysis_timing
 
@@ -222,6 +222,7 @@ test-libm2sdr: $(TEST_PROGS)
 	LD_LIBRARY_PATH=libm2sdr:$${LD_LIBRARY_PATH} ./tests/test_libm2sdr
 	./tests/test_m2sdr_eth_flow
 	./tests/test_m2sdr_flash
+	./tests/test_m2sdr_ad9361_spi
 	./tests/test_si5351_trim
 	./tests/test_m2sdr_cal
 	./tests/test_m2sdr_fm
@@ -305,6 +306,10 @@ tests/test_m2sdr_eth_flow: tests/test_m2sdr_eth_flow.o libm2sdr/m2sdr_eth_flow.o
 # The test provides the eb_*() functions.
 tests/test_m2sdr_flash: tests/test_m2sdr_flash.o libm2sdr/m2sdr_flash.o $(LITEUSB_OBJS) | $(BUILD_FLAGS_FILE)
 	$(CC) $(LINK_CFLAGS) $(LDFLAGS) -o $@ tests/test_m2sdr_flash.o libm2sdr/m2sdr_flash.o $(LITEUSB_OBJS) $(TRANSPORT_LIBS)
+
+# The test provides the eb_*() functions.
+tests/test_m2sdr_ad9361_spi: tests/test_m2sdr_ad9361_spi.o libm2sdr/m2sdr_ad9361_spi.o $(LITEUSB_OBJS) | $(BUILD_FLAGS_FILE)
+	$(CC) $(LINK_CFLAGS) $(LDFLAGS) -o $@ tests/test_m2sdr_ad9361_spi.o libm2sdr/m2sdr_ad9361_spi.o $(LITEUSB_OBJS) $(TRANSPORT_LIBS)
 
 # The test provides the eb_*() functions.
 tests/test_si5351_trim: tests/test_si5351_trim.o libm2sdr/m2sdr_si5351_i2c.o $(LITEUSB_OBJS) | $(BUILD_FLAGS_FILE)
