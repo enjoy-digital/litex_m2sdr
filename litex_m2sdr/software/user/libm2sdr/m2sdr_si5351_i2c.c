@@ -220,7 +220,9 @@ bool m2sdr_si5351_i2c_write(void *conn, uint8_t slave_addr, uint8_t addr, const 
     /* Send Register Address and Data. */
     m2sdr_writel(conn, CSR_SI5351_I2C_MASTER_RXTX_ADDR, (addr << 8) | data[0]);
 
-    /* Wait TX Ready. */
+    /* Wait for the status entry that ends the transaction: TX ready only says
+     * that the TX FIFO has room, the write is still on the wire then, and the
+     * NACK flag is only valid on that entry. */
     timeout = 100000;
     do {
         status = m2sdr_readl(conn, CSR_SI5351_I2C_MASTER_STATUS_ADDR);
@@ -231,7 +233,14 @@ bool m2sdr_si5351_i2c_write(void *conn, uint8_t slave_addr, uint8_t addr, const 
             return false;
         }
         usleep(1);
-    } while (!(status & (1 << CSR_SI5351_I2C_MASTER_STATUS_TX_READY_OFFSET)));
+    } while (!(status & (1 << CSR_SI5351_I2C_MASTER_STATUS_RX_READY_OFFSET)));
+
+    /* Pop the status entry: left in the FIFO, it would be taken for the data
+     * of the next read. */
+    m2sdr_readl(conn, CSR_SI5351_I2C_MASTER_RXTX_ADDR);
+    if (!m2sdr_si5351_bus_ok(conn)) {
+        return false;
+    }
 
     /* Check NACK. */
     if (status & (1 << CSR_SI5351_I2C_MASTER_STATUS_NACK_OFFSET)) {
