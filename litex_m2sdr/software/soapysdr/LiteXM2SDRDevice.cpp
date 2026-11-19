@@ -454,6 +454,16 @@ bool soapy_rf_op_timeout_expired()
     return now && now >= soapy_rf_op_deadline_us;
 }
 
+thread_local bool soapy_rf_spi_failure = false;
+
+/* Ends the m2sdr_*() call the failed transfer was issued in, if any: the AD9361 driver would
+ * otherwise compute on with what the transfer left behind. */
+void soapy_rf_spi_failed()
+{
+    soapy_rf_spi_failure = true;
+    m2sdr_rf_spi_failed();
+}
+
 bool isDecimalIndex(const std::string &value)
 {
     if (value.empty())
@@ -525,8 +535,6 @@ std::string makeDeviceIdentifier(const SoapySDR::Kwargs &args,
 //#define AD9361_SPI_WRITE_DEBUG
 //#define AD9361_SPI_READ_DEBUG
 
-/* On a failed transfer, m2sdr_rf_spi_failed() ends the m2sdr_*() call the transfer was issued
- * in, if any: the AD9361 driver would otherwise compute on with what the transfer left behind. */
 int spi_write_then_read(struct spi_device *spi,
                         const unsigned char *txbuf, unsigned n_tx,
                         unsigned char *rxbuf, unsigned n_rx)
@@ -543,7 +551,7 @@ int spi_write_then_read(struct spi_device *spi,
                 SOAPY_LITEETH_RF_OP_TIMEOUT_MS);
         }
         soapy_rf_op_timed_out = true;
-        m2sdr_rf_spi_failed();
+        soapy_rf_spi_failed();
         return -ETIMEDOUT;
     }
 
@@ -553,7 +561,7 @@ int spi_write_then_read(struct spi_device *spi,
 
         if (!m2sdr_ad9361_spi_read_checked(conn, reg, &rxbuf[0])) {
             fprintf(stderr, "spi_write_then_read(): AD9361 SPI read failed @0x%03x\n", reg);
-            m2sdr_rf_spi_failed();
+            soapy_rf_spi_failed();
             return -EIO;
         }
 
@@ -563,7 +571,7 @@ int spi_write_then_read(struct spi_device *spi,
 
         if (!m2sdr_ad9361_spi_write_checked(conn, reg, txbuf[2])) {
             fprintf(stderr, "spi_write_then_read(): AD9361 SPI write failed @0x%03x\n", reg);
-            m2sdr_rf_spi_failed();
+            soapy_rf_spi_failed();
             return -EIO;
         }
 
@@ -1144,7 +1152,12 @@ SoapyLiteXM2SDR::SoapyLiteXM2SDR(const SoapySDR::Kwargs &args)
     if (args.count("calibrate_delay") > 0)
         calibrate_delay = args.at("calibrate_delay") != "0";
     if (calibrate_delay && do_init) {
+        soapy_rf_spi_failure = false;
         int rc = m2sdr_rf_calibrate_interface_delay(_dev);
+        /* A scan that a failed transfer ended has not put the delays and the test modes back. */
+        if (soapy_rf_spi_failure)
+            throw std::runtime_error("Interface delay calibration ended by a failed AD9361 transfer: " +
+                std::string(m2sdr_strerror(rc)));
         if (rc != M2SDR_ERR_OK)
             SoapySDR::logf(SOAPY_SDR_WARNING,
                 "Interface delay calibration failed (%s); keeping default delays",
