@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "csr.h"
 #include "etherbone.h"
@@ -198,8 +199,10 @@ uint32_t eb_read32(struct eb_connection *f, uint32_t addr)
         uint32_t status = 1 << CSR_SI5351_I2C_MASTER_STATUS_TX_READY_OFFSET;
         if (f->rx_count && f->rxq[f->rx_head].polls) {
             f->rxq[f->rx_head].polls--;
-        } else if (f->rx_count) {
-            status |= 1 << CSR_SI5351_I2C_MASTER_STATUS_RX_READY_OFFSET;
+        } else {
+            /* The flags are those of the FIFO's output: empty, it shows an entry popped earlier. */
+            if (f->rx_count)
+                status |= 1 << CSR_SI5351_I2C_MASTER_STATUS_RX_READY_OFFSET;
             status |= f->rxq[f->rx_head].nack << CSR_SI5351_I2C_MASTER_STATUS_NACK_OFFSET;
             status |= f->rxq[f->rx_head].unfinished_tx << CSR_SI5351_I2C_MASTER_STATUS_TX_UNFINISHED_OFFSET;
         }
@@ -232,6 +235,13 @@ int eb_get_last_error(struct eb_connection *f)
 {
     (void)f;
     return EB_ERR_OK;
+}
+
+/* The driver's wait between two polls, skipped. */
+int usleep(useconds_t usec)
+{
+    (void)usec;
+    return 0;
 }
 
 /* The fake runs on the Etherbone branch; the PCIe one must stay unused. */
@@ -633,6 +643,35 @@ static void test_single_write_completion(void)
     CHECK(fake.violations == 0);
 }
 
+/* The NACK of one transfer is not that of a later one: its entry comes round again at the output
+ * of the emptied RX FIFO, where the flag says nothing about the bus. */
+static void test_nack_is_not_held_against_later_transfers(void)
+{
+    struct m2sdr_si5351_pllb_state state;
+    uint8_t val  = 0x5A;
+    uint8_t back = 0;
+    unsigned comes_round_to_read, i;
+
+    for (comes_round_to_read = 0; comes_round_to_read < 2; comes_round_to_read++) {
+        table_reset(&tables[0], &state);
+        fake.nack_slave = SI5351_I2C_ADDR;
+        CHECK(!m2sdr_si5351_i2c_write(conn, SI5351_I2C_ADDR, 0x12, &val, 1));
+        fake.nack_slave = 0;
+
+        /* One entry per transfer: the NACKed one is at the output again ahead of transfer
+         * RXQ_DEPTH - 1. */
+        for (i = 0; i <= RXQ_DEPTH; i++) {
+            if ((i + comes_round_to_read) & 1) {
+                CHECK(m2sdr_si5351_i2c_write(conn, SI5351_I2C_ADDR, 0x12, &val, 1));
+            } else {
+                CHECK(m2sdr_si5351_i2c_read(conn, SI5351_I2C_ADDR, 0x12, &back, 1, true));
+                CHECK(back == fake.regs[0x12]);
+            }
+        }
+        CHECK(fake.violations == 0);
+    }
+}
+
 int main(void)
 {
     test_config_applies_table();
@@ -643,6 +682,7 @@ int main(void)
     test_window_crossing();
     test_burst_write();
     test_single_write_completion();
+    test_nack_is_not_held_against_later_transfers();
     test_stateless_compat();
     printf("test_si5351_trim: ok\n");
     return 0;
