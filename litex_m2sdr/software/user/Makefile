@@ -122,6 +122,7 @@ EXAMPLES = ../../doc/libm2sdr/example_sync_rx ../../doc/libm2sdr/example_sync_tx
 TEST_PROGS = tests/test_libm2sdr tests/test_m2sdr_sigmf tests/test_sigmf_capture_smoke tests/test_sigmf_cli tests/test_m2sdr_sata_cli tests/test_m2sdr_sata_hostio tests/test_m2sdr_host_queue tests/test_m2sdr_flash tests/test_si5351_trim tests/test_liteeth_udp_frame_sync tests/test_liteeth_udp_port tests/test_m2sdr_cal tests/test_m2sdr_analysis tests/test_m2sdr_fm
 TEST_PROGS += tests/test_m2sdr_analysis_monitoring
 TEST_PROGS += tests/test_m2sdr_analysis_timing
+TEST_PROGS += tests/test_liteeth_read_tag
 
 LIBM2SDR_OBJS = \
 	libm2sdr/m2sdr_si5351_i2c.o \
@@ -273,9 +274,10 @@ test-sata-hostio: tests/test_m2sdr_sata_hostio
 test-host-queue: tests/test_m2sdr_host_queue
 	./tests/test_m2sdr_host_queue
 
-test-liteeth-udp: tests/test_liteeth_udp_frame_sync tests/test_liteeth_udp_port
+test-liteeth-udp: tests/test_liteeth_udp_frame_sync tests/test_liteeth_udp_port tests/test_liteeth_read_tag
 	./tests/test_liteeth_udp_frame_sync
 	./tests/test_liteeth_udp_port
+	./tests/test_liteeth_read_tag
 
 # With --tools, the round trip also goes through m2sdr_fm_tx and m2sdr_fm_rx, when they are built.
 test-fm: tests/test_m2sdr_fm $(FM_BINARIES)
@@ -315,6 +317,9 @@ tests/test_liteeth_udp_frame_sync: tests/test_liteeth_udp_frame_sync.o libliteet
 
 tests/test_liteeth_udp_port: tests/test_liteeth_udp_port.o libliteeth/liteeth_udp.o | $(BUILD_FLAGS_FILE)
 	$(CC) $(LINK_CFLAGS) $(LDFLAGS) -o $@ tests/test_liteeth_udp_port.o libliteeth/liteeth_udp.o
+
+tests/test_liteeth_read_tag: tests/test_liteeth_read_tag.o libliteeth/etherbone.o | $(BUILD_FLAGS_FILE)
+	$(CC) $(LINK_CFLAGS) $(LDFLAGS) -o $@ tests/test_liteeth_read_tag.o libliteeth/etherbone.o $(PTHREAD_LIBS)
 
 tests/test_m2sdr_host_queue: tests/test_m2sdr_host_queue.o libm2sdr/m2sdr_host_queue.o | $(BUILD_FLAGS_FILE)
 	$(CC) $(LINK_CFLAGS) $(LDFLAGS) -o $@ tests/test_m2sdr_host_queue.o libm2sdr/m2sdr_host_queue.o $(PTHREAD_LIBS)
