@@ -772,6 +772,8 @@ class BaseSoC(SoCMini):
                 data_width   = 32,
                 arp_entries  = 4,
                 buffer_depth = ETH_ETHERBONE_BUFFER_DEPTH,
+                # The 1000BASE-X PHY's clocks are constrained at its transceiver, further down.
+                with_timing_constraints = (eth_phy != "1000basex"),
             )
             ptp_igmp_groups = None
             if with_eth_ptp and eth_ptp_igmp:
@@ -1425,6 +1427,21 @@ class BaseSoC(SoCMini):
                 platform.add_period_constraint(self.eth_phy.txoutclk, 1e9/(self.eth_phy.tx_clk_freq/2))
                 platform.add_period_constraint(self.eth_phy.rxoutclk, 1e9/(self.eth_phy.tx_clk_freq/2))
             platform.add_false_path_constraints(self.eth_phy.txoutclk, self.eth_phy.rxoutclk, self.crg.cd_sys.clk)
+            if eth_phy == "1000basex":
+                # eth_tx/eth_rx and the gearbox's half-rate clocks leave the PHY's PLLs as generated
+                # clocks of TXOUTCLK/RXOUTCLK. Declared again as clocks of their own, eth_tx/eth_rx
+                # lose that relation and the gearbox is implemented against a skew that does not
+                # exist. So only the transceiver clocks are declared, and sys, TX and RX are
+                # asynchronous to each other with all that is generated from them.
+                platform.toolchain.pre_placement_commands.add(
+                    "set_clock_groups -asynchronous"
+                    " -group [get_clocks -include_generated_clocks -of_objects [get_nets {sys}]]"
+                    " -group [get_clocks -include_generated_clocks -of_objects [get_nets {tx}]]"
+                    " -group [get_clocks -include_generated_clocks -of_objects [get_nets {rx}]]",
+                    sys = self.crg.cd_sys.clk,
+                    tx  = self.eth_phy.txoutclk,
+                    rx  = self.eth_phy.rxoutclk,
+                )
             if eth_phy == "2500basex":
                 # The two halves of the RX gearbox exchange state/data on each
                 # 312.5MHz cycle. The named half-rate fabric net is optimized
@@ -1542,7 +1559,7 @@ class BaseSoC(SoCMini):
 
     def add_shared_etherbone(self, phy, ip_address, data_width=32,
         arp_entries=4, buffer_depth=16, with_igmp=False,
-        igmp_groups=None, igmp_interval=10):
+        igmp_groups=None, igmp_interval=10, with_timing_constraints=True):
         """Add Etherbone with replies routed to each UDP client's source port.
 
         Mirrors LiteXSoC.add_etherbone with the frontend swapped for
@@ -1577,15 +1594,16 @@ class BaseSoC(SoCMini):
         self.add_module(name="etherbone", module=etherbone)
         self.bus.add_master(name="etherbone", master=etherbone.wishbone.bus)
 
-        eth_rx_clk = getattr(phy, "crg", phy).cd_eth_rx.clk
-        eth_tx_clk = getattr(phy, "crg", phy).cd_eth_tx.clk
-        self.platform.add_period_constraint(eth_rx_clk, 1e9/phy.rx_clk_freq)
-        if eth_rx_clk is not eth_tx_clk:
-            self.platform.add_period_constraint(eth_tx_clk, 1e9/phy.tx_clk_freq)
-            self.platform.add_false_path_constraints(
-                self.crg.cd_sys.clk, eth_rx_clk, eth_tx_clk)
-        else:
-            self.platform.add_false_path_constraints(self.crg.cd_sys.clk, eth_rx_clk)
+        if with_timing_constraints:
+            eth_rx_clk = getattr(phy, "crg", phy).cd_eth_rx.clk
+            eth_tx_clk = getattr(phy, "crg", phy).cd_eth_tx.clk
+            self.platform.add_period_constraint(eth_rx_clk, 1e9/phy.rx_clk_freq)
+            if eth_rx_clk is not eth_tx_clk:
+                self.platform.add_period_constraint(eth_tx_clk, 1e9/phy.tx_clk_freq)
+                self.platform.add_false_path_constraints(
+                    self.crg.cd_sys.clk, eth_rx_clk, eth_tx_clk)
+            else:
+                self.platform.add_false_path_constraints(self.crg.cd_sys.clk, eth_rx_clk)
 
     def add_usb3(self, platform, sys_clk_freq, sfp=0, vid=USB3_VID, pid=USB3_PID, with_debug=False):
         """USB3 host interface on a baseboard SFP cage (USB3-PIPE, SFP-to-USB3 adapter): EP0
