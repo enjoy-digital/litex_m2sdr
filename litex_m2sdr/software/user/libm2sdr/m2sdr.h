@@ -860,6 +860,15 @@ int  m2sdr_apply_config(struct m2sdr_dev *dev, const struct m2sdr_config *cfg);
 int  m2sdr_apply_config_if_needed(struct m2sdr_dev *dev,
                                   const struct m2sdr_config *cfg);
 
+/* An AD9361 transfer that fails ends the RF call it happens in with an error,
+ * M2SDR_ERR_TIMEOUT when the link timed out. The RFIC is left where the call
+ * had it, in the test mode of an interface scan if it was in one; only the
+ * FPGA's PRBS generator is switched off. The device then holds no RF state of
+ * its own and needs m2sdr_apply_config() again, which resets the RFIC. RF
+ * state bound with m2sdr_rf_bind() is kept and is its owner's to bring up
+ * again.
+ */
+
 /* Direction-based RF setters.
  *
  * These assume the AD9361 has already been initialized either through
@@ -920,6 +929,10 @@ int  m2sdr_set_fpga_prbs_tx(struct m2sdr_dev *dev, bool enable);
 int  m2sdr_get_fpga_prbs_rx_synced(struct m2sdr_dev *dev, bool *synced);
 /* Advanced integration hook used by the SoapySDR driver. */
 int  m2sdr_rf_bind(struct m2sdr_dev *dev, void *ad9361_phy);
+/* A replacement spi_write_then_read() must call this on a failed transfer
+ * before handling the failure itself: inside an m2sdr_* call it unwinds back
+ * to that call, which returns an error. */
+void m2sdr_rf_spi_failed(void);
 /* Scan and program the FPGA <-> AD9361 interface clock/data delays with the
  * PRBS path (same procedure as m2sdr_rf --calibrate-delay). Requires an
  * initialized RFIC and an idle datapath: the scan corrupts any active stream,

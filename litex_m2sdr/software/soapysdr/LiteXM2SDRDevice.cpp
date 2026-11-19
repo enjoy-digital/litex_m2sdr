@@ -525,6 +525,8 @@ std::string makeDeviceIdentifier(const SoapySDR::Kwargs &args,
 //#define AD9361_SPI_WRITE_DEBUG
 //#define AD9361_SPI_READ_DEBUG
 
+/* On a failed transfer, m2sdr_rf_spi_failed() ends the m2sdr_*() call the transfer was issued
+ * in, if any: the AD9361 driver would otherwise compute on with what the transfer left behind. */
 int spi_write_then_read(struct spi_device *spi,
                         const unsigned char *txbuf, unsigned n_tx,
                         unsigned char *rxbuf, unsigned n_rx)
@@ -541,6 +543,7 @@ int spi_write_then_read(struct spi_device *spi,
                 SOAPY_LITEETH_RF_OP_TIMEOUT_MS);
         }
         soapy_rf_op_timed_out = true;
+        m2sdr_rf_spi_failed();
         return -ETIMEDOUT;
     }
 
@@ -550,6 +553,7 @@ int spi_write_then_read(struct spi_device *spi,
 
         if (!m2sdr_ad9361_spi_read_checked(conn, reg, &rxbuf[0])) {
             fprintf(stderr, "spi_write_then_read(): AD9361 SPI read failed @0x%03x\n", reg);
+            m2sdr_rf_spi_failed();
             return -EIO;
         }
 
@@ -559,6 +563,7 @@ int spi_write_then_read(struct spi_device *spi,
 
         if (!m2sdr_ad9361_spi_write_checked(conn, reg, txbuf[2])) {
             fprintf(stderr, "spi_write_then_read(): AD9361 SPI write failed @0x%03x\n", reg);
+            m2sdr_rf_spi_failed();
             return -EIO;
         }
 
