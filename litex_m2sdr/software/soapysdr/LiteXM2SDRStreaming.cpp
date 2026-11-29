@@ -945,6 +945,7 @@ int SoapyLiteXM2SDR::activateStream(
         _tx_stream.hw_late_checks = 0;
         _tx_stream.hw_early_checks = 0;
         _tx_stream.hw_ref_pending = false;
+        _tx_stream.hw_ref_nsamples = 0;
         _tx_stream.hw_restamp_on_time = false;
         if (_tx_stream.timed_tx_enabled)
             initTimedTxTimeline();
@@ -2163,6 +2164,32 @@ long long SoapyLiteXM2SDR::rxSampleGridTimeNs(long long hw_time_ns, size_t sampl
     return time_ns;
 }
 
+/* TX DMA reader position for the timed-TX checks. The count of the stream statistics is the one of
+ * the last reader interrupt: up to dma_buffer_per_irq - 1 buffers behind. With one interrupt every 4
+ * buffers (178 us at 23.04 MSPS 2T2R) the queue read that much too long, the check read the stream
+ * up to that much late, and tx_strict_timing caught up streams that were on time: measured on a
+ * cabled 2x2 link at 20 MHz, about 8 catch-ups a second, each dropping about 0.4 ms of uplink (TCP
+ * uplink 12 instead of 47 Mbit/s). The live position (one register read per check) has no such
+ * error. Same arithmetic as the kernel's reader interrupt; a position a little behind the count, or
+ * a failed read, keeps the count. */
+long long SoapyLiteXM2SDR::txReaderLiveCount(long long irq_count)
+{
+#ifdef CSR_PCIE_DMA0_READER_TABLE_LOOP_STATUS_ADDR
+    const long long count = static_cast<long long>(_tx_buf_count);
+    uint32_t loop_status = 0;
+    if (count <= 0 || irq_count <= 0 ||
+        m2sdr_reg_read(_dev, CSR_PCIE_DMA0_READER_TABLE_LOOP_STATUS_ADDR, &loop_status) != 0)
+        return irq_count;
+    const long long live_index  = static_cast<long long>(loop_status & 0xffff) % count;
+    const long long delta       = (live_index - irq_count % count + count) % count;
+    if (delta > count / 2)
+        return irq_count;
+    return irq_count + delta;
+#else
+    return irq_count;
+#endif
+}
+
 /* Board time for the timed-TX checks: the end of the last RX samples when an RX stream runs
  * (no register access, which costs on every TX write), the board clock otherwise. */
 long long SoapyLiteXM2SDR::txCheckNowNs()
@@ -2284,7 +2311,7 @@ int SoapyLiteXM2SDR::writeStream(
             const long long now_ns = txCheckNowNs();
             if (now_ns != 0 && m2sdr_get_stream_stats(_dev, M2SDR_TX, &st) == M2SDR_ERR_OK) {
                 const long long mtu = static_cast<long long>(this->getStreamMTU(stream));
-                const long long pending = std::max<long long>(0, st.sw_count - st.hw_count);
+                const long long pending = std::max<long long>(0, st.sw_count - txReaderLiveCount(st.hw_count));
                 const long long fifo_samples = M2SDR_TX_FIFO_BYTES /
                     static_cast<long long>(_nChannels * _bytesPerComplex);
                 const long long queued_ns = samples_to_ns(_tx_stream.samplerate,
@@ -2316,11 +2343,31 @@ int SoapyLiteXM2SDR::writeStream(
                     const long long calib_early_ns = 300000;
                     if (_tx_stream.hw_ref_pending) {
                         /* The bias is negative (the estimate counts the queue as airing at once) and small;
-                         * anything else means the stamp was not held as expected: calibrate again. */
-                        _tx_stream.hw_ref_pending = false;
+                         * anything else means the stamp was not held as expected: calibrate again.
+                         * The reference is the median of several readings: one reading has the noise of the
+                         * estimate (the end of the last RX buffer read stands for the board time, and the RX
+                         * buffers are delivered in batches of dma_buffer_per_irq), and a reference taken on
+                         * an outlier left a stream that was on time reading over 100 us late for the whole
+                         * activation: measured with an interrupt every 4 buffers, about 30 catch-ups a
+                         * second, each dropping uplink. The stream stays on time meanwhile (the gate held
+                         * the stamp). */
                         if (estimate_ns <= 0 && estimate_ns > -2000000) {
-                            _tx_stream.hw_check_ref_valid = true;
-                            _tx_stream.hw_check_ref_ns    = estimate_ns;
+                            const int n = static_cast<int>(sizeof(_tx_stream.hw_ref_samples) /
+                                                           sizeof(_tx_stream.hw_ref_samples[0]));
+                            _tx_stream.hw_ref_samples[_tx_stream.hw_ref_nsamples++] = estimate_ns;
+                            if (_tx_stream.hw_ref_nsamples >= n) {
+                                long long sorted[sizeof(_tx_stream.hw_ref_samples) /
+                                                 sizeof(_tx_stream.hw_ref_samples[0])];
+                                std::copy(_tx_stream.hw_ref_samples, _tx_stream.hw_ref_samples + n, sorted);
+                                std::sort(sorted, sorted + n);
+                                _tx_stream.hw_ref_pending     = false;
+                                _tx_stream.hw_ref_nsamples    = 0;
+                                _tx_stream.hw_check_ref_valid = true;
+                                _tx_stream.hw_check_ref_ns    = (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+                            }
+                        } else {
+                            _tx_stream.hw_ref_pending  = false;
+                            _tx_stream.hw_ref_nsamples = 0;
                         }
                     } else if (estimate_ns < calib_early_ns) {
                         hwNextAdvance(static_cast<long long>(returnedElems));
@@ -2333,6 +2380,7 @@ int SoapyLiteXM2SDR::writeStream(
                         return static_cast<int>(returnedElems);
                     } else {
                         _tx_stream.hw_ref_pending     = true;
+                        _tx_stream.hw_ref_nsamples    = 0;
                         _tx_stream.hw_burst_valid     = false;
                         _tx_stream.hw_restamp_on_time = true;
                     }

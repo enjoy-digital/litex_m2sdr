@@ -350,7 +350,7 @@ nof_ports = 2
 nof_antennas = 2
 device_args = driver=LiteXM2SDR,refclk_ppm=stored,tx_strict_timing=1
 
-[expert]
+[phy]
 nof_phy_threads = 4
 ```
 
@@ -362,8 +362,23 @@ antennas at 20 MHz loads a 4-core terminal host enough that srsUE now and then w
 a few milliseconds late. The driver then catches the stream up, and with `tx_strict_timing=1` it
 also corrects an offset of more than 100 us that stays over a few checks. Without it the uplink
 could stay hundreds of microseconds off, beyond what the base station decodes, and the session
-ended in a radio link failure. With three PHY threads (the default) the terminal falls behind
-between 20 and 40 Mbit/s of downlink.
+ended in a radio link failure.
+
+On a small terminal host (measured on an Intel Core i5-6500T, 4 cores), three more settings:
+
+- **One interrupt every 4 DMA buffers** on the terminal host:
+  `modprobe m2sdr dma_buffer_per_irq=4` (or an `options m2sdr dma_buffer_per_irq=4` line in
+  `/etc/modprobe.d/`, applied at boot). With one interrupt per buffer, the interrupts of the two
+  streams (about 45000 a second at 23.04 MSPS 2T2R) took most of a core, and the downlink stayed
+  near 40 Mbit/s. With 4 the downlink doubles. With the default 8 the throughput is the same, but
+  the timing checks of `tx_strict_timing` get coarse (the RX buffers, which give the board time,
+  then arrive in batches of 8): more corrections of a stream that was on time.
+- **A downlink MCS cap**, `pdsch_max_mcs = 20` in the `[scheduler]` section of `enb.conf`. Without
+  it, the terminal decodes up to MCS 23 and peaks above 100 Mbit/s, but a saturated downlink
+  overloads its CPU: srsUE writes its uplink later and later, and about half the sessions ended
+  in a radio link failure. With the cap the sessions hold, with a few % less peak throughput.
+- **Not** `pdsch_8bit_decoder = true`: it lightens the decoder, but the TCP downlink fell from
+  about 65 to 11 to 28 Mbit/s.
 
 ### Throughput
 
@@ -378,13 +393,17 @@ and the attaches failed.
 | 10 MHz, 1T1R | 33.2 / 35.6 Mbit/s | 21.5 / 21.9 Mbit/s |
 | 10 MHz, 2T2R, TM3 (2 sessions) | 67.4 to 67.7 / 71.1 to 71.2 Mbit/s | 21.5 / 21.9 Mbit/s |
 | 20 MHz, 1T1R | 67.6 to 70.6 / 73.1 Mbit/s | 47.6 / 48.6 Mbit/s |
-| 20 MHz, 2T2R, TM3 (3 sessions) | 32.1 to 38.8 / 41.1 to 46.4 Mbit/s | 47.0 to 47.5 / 36.0 to 48.6 Mbit/s |
+| 20 MHz, 2T2R, TM3, MCS cap 20 (7 sessions) | 43.2 to 74.6 / 74.9 to 76.2 Mbit/s | 47.5 to 47.7 / 48.5 to 48.6 Mbit/s |
 
 At 10 MHz the downlink doubles with 2T2R: rank 2, MCS 27.7, no block errors.
 
-At 20 MHz the 2T2R sessions hold, but the downlink is limited by the CPU of the terminal host
-(Intel Core i5-6500T, 4 cores), not by the link. The UDP downlink is clean up to 40 Mbit/s and
-carries 52 Mbit/s when offered 60. A faster terminal host should reach more.
+At 20 MHz with the settings above: rank 2, MCS 19 to 20, 0 to 1.5% of downlink blocks
+retransmitted, TCP downlink 62.8 to 74.6 Mbit/s in 6 of the 7 sessions. One session had a radio
+link failure (and reconnected), one more did not attach (no answer to its preambles, seen
+before these changes too). Without the cap, the UDP downlink reaches 94 to 97 Mbit/s. That is
+about what this link allows: loaded, the terminal measures 24 to 26 dB of SNR, and the base
+station's link adaptation settles at MCS 22 to 23 (about 102 Mbit/s with two layers). The
+uplink is at its limit (16QAM, about 51 Mbit/s at 20 MHz).
 
 ## srsRAN Project gNB and srsUE, 5G SA {#fw-srsran-5g}
 
