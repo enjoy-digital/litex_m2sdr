@@ -599,8 +599,11 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
         int  hw_late_checks = 0;          /* tx_strict_timing: consecutive checks found late */
         int  hw_early_checks = 0;         /* tx_strict_timing: consecutive checks found early */
         bool hw_restamp_on_time = false;  /* next stamp comes from the check (on time or early) */
-        bool hw_ref_pending = false;      /* early stamp made: take the reference at the next check */
+        bool hw_ref_pending = false;      /* early stamp made: take the reference at the next checks */
         long long hw_check_ref_ns = 0;
+        /* tx_strict_timing: the readings the reference is the median of (see the check). */
+        long long hw_ref_samples[8] = {};
+        int hw_ref_nsamples = 0;
         long long hw_next_ns = 0;
         /* hw_next_ns is always hw_next_base_ns + the duration of hw_next_samples: counting from a time
          * given by the application, never by adding the rounded duration of each write. */
@@ -670,6 +673,7 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
         bool holdLast,
         const long timeoutUs);
     long long txCheckNowNs();
+    long long txReaderLiveCount(long long irq_count);
     long long txCheckMinBurstSamples() const;
     long long rxSampleGridTimeNs(long long hw_time_ns, size_t samples);
     void markTxRemainderTime(const long long payloadTimeNs);
