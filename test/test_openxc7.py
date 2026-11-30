@@ -39,11 +39,8 @@ def test_openxc7_soc_generates_without_vivado_only_content(tmp_path):
     soc_mod = _load_soc_module()
     soc = soc_mod.BaseSoC(variant="m2", with_pcie=False, toolchain="openxc7")
 
-    # Primitives the open-source flow cannot place are left out.
-    assert not hasattr(soc, "xadc")
-
     gateware, verilog = _generate(soc, tmp_path, "top")
-    assert "XADC" not in verilog
+    assert "XADC" in verilog and "DNA_PORT" in verilog
 
     # Yosys/nextpnr build script and constraints, without Vivado Tcl.
     assert (gateware / "top.ys").exists()
@@ -136,32 +133,11 @@ def test_main_refuses_to_flash_openxc7_bitstreams(monkeypatch, flash_option):
         soc_mod.main()
 
 
-def test_openxc7_bitstream_diff_term(tmp_path):
-    # The LVDS input termination is added to the FASM, on the tile of each pair with DIFF_TERM.
-    from litex_m2sdr.gateware import openxc7_bitstream as fixup
-
-    (tmp_path / "top.xdc").write_text(
-        "set_property LOC U6 [get_ports {rx_data_p[0]}]\n"
-        "set_property DIFF_TERM TRUE [get_ports {rx_data_p[0]}]\n"
-        "set_property LOC V5 [get_ports {rx_data_n[0]}]\n"
-        "set_property DIFF_TERM TRUE [get_ports {rx_data_n[0]}]\n"
-        "set_property LOC A1 [get_ports {led}]\n")
-    (tmp_path / "package_pins.csv").write_text(
-        "pin,bank,site,tile,pin_function\n"
-        "U6,34,IOB_X1Y118,RIOB33_X105Y117,IO_L16P_T2_34\n"
-        "V5,34,IOB_X1Y117,RIOB33_X105Y117,IO_L16N_T2_34\n"
-        "A1,35,IOB_X1Y190,RIOB33_X105Y189,IO_L1P_T0_35\n")
-    (tmp_path / "top.fasm").write_text("RIOB33_X105Y117.IOB_Y0.LVDS_25.IN_USE\n")
-    fixup.add_diff_term(str(tmp_path / "top.fasm"), str(tmp_path / "top.xdc"), str(tmp_path / "package_pins.csv"))
-
-    fasm = (tmp_path / "top.fasm").read_text().split("\n")
-    assert "RIOB33_X105Y117.IOB_Y0.LVDS_25.DIFF_TERM" in fasm
-    assert not any(line.startswith("RIOB33_X105Y189") for line in fasm)
-
-
-def test_openxc7_build_script_adds_diff_term_before_the_bitstream(tmp_path):
+def test_openxc7_build_script_has_no_fixups(tmp_path):
+    # The build is the one of the toolchain: no Yosys commands or bitstream steps of the design.
     soc_mod = _load_soc_module()
-    soc = soc_mod.BaseSoC(variant="m2", with_pcie=False, toolchain="openxc7")
+    soc = soc_mod.BaseSoC(variant="baseboard", with_pcie=False, with_usb3=True, with_jtagbone=False,
+        toolchain="openxc7")
     gateware, _ = _generate(soc, tmp_path, "top")
-    script = (gateware / "build_top.sh").read_text()
-    assert script.index("openxc7_bitstream.py") < script.index("xc7frames2bit")
+    assert "setattr" not in (gateware / "top.ys").read_text()
+    assert "openxc7_bitstream" not in (gateware / "build_top.sh").read_text()
