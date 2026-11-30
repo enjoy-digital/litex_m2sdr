@@ -234,12 +234,10 @@ class USB3(LiteXModule):
 
         # SerDes -----------------------------------------------------------------------------------
         # Yosys maps the 8b/10b checker lookups to 8 levels of LUTs, too slow for the 250MHz RX
-        # clock with nextpnr-xilinx: block ROMs there, with a USB3-PIPE that has rx_rom_style.
-        import inspect
+        # clock with nextpnr: block ROMs there.
         serdes_kwargs = {}
         if getattr(platform, "toolchain_name", "vivado") != "vivado":
-            if "rx_rom_style" in inspect.signature(A7USB3SerDes.__init__).parameters:
-                serdes_kwargs.update(rx_rom_style="block")
+            serdes_kwargs.update(rx_rom_style="block")
         tx_pads, rx_pads = get_usb3_sfp_pads(sfp_pads)
         serdes = A7USB3SerDes(platform,
             sys_clk      = sys_clk if pipe_cd is None else pipe_clk,
