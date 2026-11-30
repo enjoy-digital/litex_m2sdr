@@ -30,7 +30,8 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 - Added `bench/usb3_bringup.py`: USB3-only design (with the USB3-PIPE bench SoC and JTAGBone) to validate USB3 on a toolchain before the complete SoC.
 - openXC7: requires openXC7/nextpnr (the archived nextpnr-xilinx is no longer supported); the build now uses the same primitives as the Vivado one (BUFGMUX, IDDR, LUT RAMs, MMCM range, GTP reference clock wiring) instead of replacing them, and nextpnr derives the clocks through the PLLs and MMCMs. `--openxc7-fabric-iddr` removed.
 - openXC7: with the current openXC7/nextpnr and Project X-Ray database, the pull resistors (`PULLUP`) and the GTP fabric reference clock are written by nextpnr: the IO translation and the GTP bitstream fix-up are removed, and the remaining bitstream step only adds the LVDS input termination to the FASM.
-- openXC7: no build steps of its own left: the LVDS input termination, FPGA DNA and XADC are handled by openXC7/nextpnr (openXC7/nextpnr#247, #249, #250), the 8b/10b checker ROM style by USB3-PIPE and LiteX. The XADC and the DNA now work in openXC7 builds.
+- openXC7: no build steps of its own left: the LVDS input termination, FPGA DNA and XADC are handled by openXC7/nextpnr (openXC7/nextpnr#273: #247, #249, #250), the 8b/10b checker ROM style by USB3-PIPE and LiteX. The XADC and the DNA now work in openXC7 builds.
+- Added `--nextpnr-seed` (openXC7 builds): the USB3 link depends on the placement of the 250 MHz GTP RX logic, another seed fixes a build that does not enumerate.
 
 **Low Sample Rates**
 - Fixed RX aliasing below `2.5 MSPS`: the AD9361 RX and TX FIRs now use their dedicated tables, x4 below `1.25 MSPS` and x2 from `1.25` to `2.5 MSPS`, in `libm2sdr` as in the SoapySDR driver. The RX level is about `6 dB` higher below `1.25 MSPS` than above, with the same signal to noise ratio; between `1.25` and `2.5 MSPS` it differs from earlier versions of `libm2sdr`.
