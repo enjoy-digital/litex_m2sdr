@@ -596,7 +596,7 @@ class BaseSoC(SoCMini):
 
         # XADC -------------------------------------------------------------------------------------
 
-        # The XADC primitive is not supported by the openXC7 flow (no XADC BEL in nextpnr).
+        # Not placed by openXC7/nextpnr yet (openXC7/nextpnr#250).
         if toolchain == "vivado":
             self.xadc = S7SystemMonitor()
 

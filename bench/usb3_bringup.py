@@ -126,12 +126,6 @@ class USB3SoC(USB3BaseSoC):
 
         # openXC7 ----------------------------------------------------------------------------------
         if openxc7:
-            # nextpnr-xilinx does not derive the clocks through the PLL.
-            clocks = [(self.crg.cd_sys.clk, sys_clk_freq), (self.crg.cd_oob.clk, usb3_clk_freq/8)]
-            if phy_cd is not None:
-                clocks.append((self.crg.cd_usb3.clk, usb3_clk_freq))
-            for clk, freq in clocks:
-                platform.add_period_constraint(clk, 1e9/freq)
             add_openxc7_flow(platform)
 
 # Build --------------------------------------------------------------------------------------------
