@@ -173,6 +173,8 @@ static constexpr uint64_t LITEETH_PACE_RESYNC_BUFFERS = 1024;
 static constexpr double LITEETH_TX_FIFO_BYTES = 256.0 * 1024.0;
 static constexpr long long LITEETH_TX_LEAD_MAX_NS = 5000000;
 static constexpr std::chrono::milliseconds LITEETH_PACE_ANCHOR_MAX_AGE(500);
+/* Round trip above which a read of the board time is not used as a pacing anchor. */
+static constexpr std::chrono::microseconds LITEETH_PACE_ANCHOR_MAX_RTT(500);
 static constexpr size_t VRT_SIGNAL_HEADER_BYTES = 20;
 static constexpr size_t VRT_RX_DATA_WORDS_DEFAULT = 256;
 static constexpr size_t VRT_RX_PAYLOAD_BYTES_DEFAULT = VRT_RX_DATA_WORDS_DEFAULT * sizeof(uint32_t);
@@ -960,13 +962,12 @@ int SoapyLiteXM2SDR::activateStream(
             _tx_stream.pace_host_anchor = std::chrono::steady_clock::now();
             _tx_stream.pace_board_valid = false;
             _tx_stream.pace_time_valid = false;
-            try {
-                _tx_stream.pace_board_start_ns = this->getHardwareTime("");
-                _tx_stream.pace_board_anchor_ns = _tx_stream.pace_board_start_ns;
+            if (refreshTxPaceAnchor()) {
+                _tx_stream.pace_board_start_ns = _tx_stream.pace_board_anchor_ns;
                 _tx_stream.pace_board_valid = true;
-            } catch (const std::exception &e) {
+            } else {
                 SoapySDR::logf(SOAPY_SDR_WARNING,
-                    "LiteEth TX pacing falls back to the host clock: %s", e.what());
+                    "LiteEth TX pacing falls back to the host clock: board time not readable");
             }
             _tx_stream.paced_buffers = 0;
             _tx_stream.user_count = 0;
@@ -1187,6 +1188,26 @@ void SoapyLiteXM2SDR::refreshTimedTxDefaults()
         _tx_stream.timed_tx_late_margin_ns =
             samples_to_ns(_tx_stream.samplerate,
                           static_cast<long long>(this->getStreamMTU(TX_STREAM)));
+    }
+}
+
+/* Ethernet TX pacing: a (host, board) time pair. The board time is read over Etherbone, and
+ * a read delayed on the link (by the TX stream, or by the host) would shift the pacing late:
+ * the host time is taken on both sides of the read, the board time is placed at their middle,
+ * and a slow read leaves the previous pair in use. */
+bool SoapyLiteXM2SDR::refreshTxPaceAnchor(void)
+{
+    try {
+        const auto t0 = std::chrono::steady_clock::now();
+        const long long board_ns = this->getHardwareTime("");
+        const auto t1 = std::chrono::steady_clock::now();
+        if (_tx_stream.pace_board_valid && (t1 - t0) > LITEETH_PACE_ANCHOR_MAX_RTT)
+            return false;
+        _tx_stream.pace_board_anchor_ns = board_ns;
+        _tx_stream.pace_host_anchor     = t0 + (t1 - t0) / 2;
+        return true;
+    } catch (const std::exception &) {
+        return false;
     }
 }
 
@@ -1791,14 +1812,8 @@ void SoapyLiteXM2SDR::releaseWriteBuffer(
             }
             if (_tx_stream.pace_time_valid) {
                 const auto now = std::chrono::steady_clock::now();
-                if (now - _tx_stream.pace_host_anchor > LITEETH_PACE_ANCHOR_MAX_AGE) {
-                    try {
-                        _tx_stream.pace_board_anchor_ns = this->getHardwareTime("");
-                        _tx_stream.pace_host_anchor = std::chrono::steady_clock::now();
-                    } catch (const std::exception &) {
-                        /* Keep pacing on the previous anchors. */
-                    }
-                }
+                if (now - _tx_stream.pace_host_anchor > LITEETH_PACE_ANCHOR_MAX_AGE)
+                    refreshTxPaceAnchor(); /* Keeps the previous pair on a failed or slow read. */
                 const double bytes_per_s =
                     _tx_stream.samplerate * _nChannels * _bytesPerComplex;
                 const long long lead_ns = std::min<long long>(
@@ -1831,12 +1846,7 @@ void SoapyLiteXM2SDR::releaseWriteBuffer(
              * oscillator drift between refreshes stays in the ppm range. */
             if (_tx_stream.pace_board_valid &&
                 (_tx_stream.paced_buffers % LITEETH_PACE_RESYNC_BUFFERS) == 0) {
-                try {
-                    _tx_stream.pace_board_anchor_ns = this->getHardwareTime("");
-                    _tx_stream.pace_host_anchor = std::chrono::steady_clock::now();
-                } catch (const std::exception &) {
-                    /* Keep pacing on the previous anchors. */
-                }
+                refreshTxPaceAnchor(); /* Keeps the previous pair on a failed or slow read. */
             }
             const long long samples =
                 static_cast<long long>(_tx_stream.paced_buffers) *

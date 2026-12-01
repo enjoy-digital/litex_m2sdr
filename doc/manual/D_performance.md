@@ -235,8 +235,10 @@ buffers, a timed burst is received at its transmit time:
 | 10 MSPS | 8 | 285 ns | 0.5 sample period |
 | 12.5 MSPS | 32 | 297 ns | 0.7 sample period |
 
-A stream of 4 s with a time on every write, as an LTE stack sends it, is transmitted from its
-first sample to its last at 2, 5 and 10 MSPS. Below 2.5 MSPS the FIR filters add a delay that the
+A stream of 4 s with a time on every write, as an LTE stack sends it, was transmitted from its
+first sample to its last at 2, 5 and 10 MSPS on an idle host. On a loaded host (load average 6 to
+8), a few short gaps of 0.1 to 3 ms appear per run from 5 MSPS, with a time on every write or on
+the first one only. The FIFO holds the pacing lead only, 1.3 ms at 12.5 MSPS in 2T2R. Below 2.5 MSPS the FIR filters add a delay that the
 TX offset of the driver does not include: 27 µs at 2 MSPS.
 
 ### Notes on the runs {#perf-eth-notes}

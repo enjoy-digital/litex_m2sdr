@@ -421,6 +421,7 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
     long long _tx_gating_lead_ns = 20000;
     long long _tx_gating_hold_ns = 10000;
     void setTxGating(bool enable);
+    bool refreshTxPaceAnchor(void);
     /* PLLB feedback block last written to the SI5351, so runtime retrims
      * only touch the registers that changed. */
     struct m2sdr_si5351_pllb_state _si5351_pllb = {};

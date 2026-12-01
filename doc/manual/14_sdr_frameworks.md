@@ -210,8 +210,10 @@ bitstream with the capability bit of the link (`usb3_tx_header`, `eth_tx_header`
 Over Ethernet the gate holds a buffer in the TX FIFO of the gateware, and UDP has no flow
 control: a buffer sent too early would overflow the FIFO. With `tx_pacing=rate` the driver sends
 a buffer a lead before its transmit time at the earliest, half of the FIFO at the stream rate
-and 5 ms at most. The application may write further ahead; the write then waits. A buffer
-without a time follows the last timed one. The buffers of the driver are the frames of the FPGA
+and 5 ms at most. The application may write further ahead; the write then waits. The FIFO
+then holds this lead only: a host that stops writing for longer, under load for example, lets it
+empty, and the buffers that arrive after their time are dropped. A buffer without a time follows
+the last timed one. The buffers of the driver are the frames of the FPGA
 on this link, 1022 samples in 2T2R and SC16.
 
 In the software mode, a write that is later than the margin `tx_late_margin_ns` returns
