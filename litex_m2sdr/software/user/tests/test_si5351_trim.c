@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "csr.h"
 #include "etherbone.h"
@@ -27,11 +28,15 @@
 
 #define RXQ_DEPTH 16
 
+/* STATUS reads before a status entry shows: the transaction is on the wire meanwhile. */
+#define FLIGHT_POLLS 3
+
 struct eb_connection {
     /* CSRs. */
     uint32_t settings;
     uint32_t slave;
     uint32_t active;
+    uint32_t nack_slave; /* Address that does not acknowledge, 0 for none. */
 
     /* Open I2C write transaction. */
     int      txn_open;
@@ -43,6 +48,7 @@ struct eb_connection {
         uint32_t data;
         int      nack;
         int      unfinished_tx;
+        unsigned polls;
     } rxq[RXQ_DEPTH];
     unsigned rx_head, rx_count;
 
@@ -106,6 +112,7 @@ static void fake_rx_push(struct eb_connection *f, uint32_t data, int nack, int u
     f->rxq[tail].data          = data;
     f->rxq[tail].nack          = nack;
     f->rxq[tail].unfinished_tx = unfinished;
+    f->rxq[tail].polls         = FLIGHT_POLLS;
     f->rx_count++;
 }
 
@@ -119,6 +126,11 @@ static void fake_rxtx_write(struct eb_connection *f, uint32_t word)
 
     if (!f->active || len_tx == 0) {
         f->violations++;
+        return;
+    }
+
+    if (f->nack_slave && f->slave == f->nack_slave) {
+        fake_rx_push(f, 0, 1, 0);
         return;
     }
 
@@ -185,8 +197,12 @@ uint32_t eb_read32(struct eb_connection *f, uint32_t addr)
     switch (addr) {
     case CSR_SI5351_I2C_MASTER_STATUS_ADDR: {
         uint32_t status = 1 << CSR_SI5351_I2C_MASTER_STATUS_TX_READY_OFFSET;
-        if (f->rx_count) {
-            status |= 1 << CSR_SI5351_I2C_MASTER_STATUS_RX_READY_OFFSET;
+        if (f->rx_count && f->rxq[f->rx_head].polls) {
+            f->rxq[f->rx_head].polls--;
+        } else {
+            /* The flags are those of the FIFO's output: empty, it shows an entry popped earlier. */
+            if (f->rx_count)
+                status |= 1 << CSR_SI5351_I2C_MASTER_STATUS_RX_READY_OFFSET;
             status |= f->rxq[f->rx_head].nack << CSR_SI5351_I2C_MASTER_STATUS_NACK_OFFSET;
             status |= f->rxq[f->rx_head].unfinished_tx << CSR_SI5351_I2C_MASTER_STATUS_TX_UNFINISHED_OFFSET;
         }
@@ -194,7 +210,7 @@ uint32_t eb_read32(struct eb_connection *f, uint32_t addr)
     }
     case CSR_SI5351_I2C_MASTER_RXTX_ADDR: {
         uint32_t data;
-        if (!f->rx_count)
+        if (!f->rx_count || f->rxq[f->rx_head].polls)
             return 0;
         data = f->rxq[f->rx_head].data;
         f->rx_head = (f->rx_head + 1) % RXQ_DEPTH;
@@ -219,6 +235,13 @@ int eb_get_last_error(struct eb_connection *f)
 {
     (void)f;
     return EB_ERR_OK;
+}
+
+/* The driver's wait between two polls, skipped. */
+int usleep(useconds_t usec)
+{
+    (void)usec;
+    return 0;
 }
 
 /* The fake runs on the Etherbone branch; the PCIe one must stay unused. */
@@ -597,6 +620,58 @@ static void test_stateless_compat(void)
     CHECK(fake.violations == 0);
 }
 
+/* A write is over when its status entry shows, some time after the TX FIFO took the bytes: that
+ * entry has to be waited for and popped, and carries the NACK. */
+static void test_single_write_completion(void)
+{
+    struct m2sdr_si5351_pllb_state state;
+    uint8_t val  = 0xA5;
+    uint8_t back = 0;
+
+    table_reset(&tables[0], &state);
+    fake.regs[0x10] = 0x3C;
+    CHECK(m2sdr_si5351_i2c_write(conn, SI5351_I2C_ADDR, 0x11, &val, 1));
+    CHECK(fake.regs[0x11] == 0xA5);
+    CHECK(fake.rx_count == 0);
+    /* A status entry left behind would be read as this register. */
+    CHECK(m2sdr_si5351_i2c_read(conn, SI5351_I2C_ADDR, 0x10, &back, 1, true));
+    CHECK(back == 0x3C);
+
+    fake.nack_slave = SI5351_I2C_ADDR;
+    CHECK(!m2sdr_si5351_i2c_write(conn, SI5351_I2C_ADDR, 0x12, &val, 1));
+    CHECK(fake.regs[0x12] != 0xA5);
+    CHECK(fake.violations == 0);
+}
+
+/* The NACK of one transfer is not that of a later one: its entry comes round again at the output
+ * of the emptied RX FIFO, where the flag says nothing about the bus. */
+static void test_nack_is_not_held_against_later_transfers(void)
+{
+    struct m2sdr_si5351_pllb_state state;
+    uint8_t val  = 0x5A;
+    uint8_t back = 0;
+    unsigned comes_round_to_read, i;
+
+    for (comes_round_to_read = 0; comes_round_to_read < 2; comes_round_to_read++) {
+        table_reset(&tables[0], &state);
+        fake.nack_slave = SI5351_I2C_ADDR;
+        CHECK(!m2sdr_si5351_i2c_write(conn, SI5351_I2C_ADDR, 0x12, &val, 1));
+        fake.nack_slave = 0;
+
+        /* One entry per transfer: the NACKed one is at the output again ahead of transfer
+         * RXQ_DEPTH - 1. */
+        for (i = 0; i <= RXQ_DEPTH; i++) {
+            if ((i + comes_round_to_read) & 1) {
+                CHECK(m2sdr_si5351_i2c_write(conn, SI5351_I2C_ADDR, 0x12, &val, 1));
+            } else {
+                CHECK(m2sdr_si5351_i2c_read(conn, SI5351_I2C_ADDR, 0x12, &back, 1, true));
+                CHECK(back == fake.regs[0x12]);
+            }
+        }
+        CHECK(fake.violations == 0);
+    }
+}
+
 int main(void)
 {
     test_config_applies_table();
@@ -606,6 +681,8 @@ int main(void)
     test_transient_walk();
     test_window_crossing();
     test_burst_write();
+    test_single_write_completion();
+    test_nack_is_not_held_against_later_transfers();
     test_stateless_compat();
     printf("test_si5351_trim: ok\n");
     return 0;
