@@ -931,7 +931,9 @@ int  m2sdr_get_fpga_prbs_rx_synced(struct m2sdr_dev *dev, bool *synced);
 int  m2sdr_rf_bind(struct m2sdr_dev *dev, void *ad9361_phy);
 /* A replacement spi_write_then_read() must call this on a failed transfer
  * before handling the failure itself: inside an m2sdr_* call it unwinds back
- * to that call, which returns an error. */
+ * to that call, which returns an error. The unwind is a longjmp(): in C++,
+ * call it with no object alive whose destructor matters (a lock held by a
+ * std::lock_guard would stay locked). */
 void m2sdr_rf_spi_failed(void);
 /* Scan and program the FPGA <-> AD9361 interface clock/data delays with the
  * PRBS path (same procedure as m2sdr_rf --calibrate-delay). Requires an

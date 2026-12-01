@@ -457,7 +457,9 @@ bool soapy_rf_op_timeout_expired()
 thread_local bool soapy_rf_spi_failure = false;
 
 /* Ends the m2sdr_*() call the failed transfer was issued in, if any: the AD9361 driver would
- * otherwise compute on with what the transfer left behind. */
+ * otherwise compute on with what the transfer left behind. Only m2sdr_*() calls arm an abort
+ * point: a failed transfer in a direct ad9361_*() call made here returns into the driver as
+ * before. May longjmp(): call it with no C++ object alive in the calling frame. */
 void soapy_rf_spi_failed()
 {
     soapy_rf_spi_failure = true;
@@ -535,14 +537,18 @@ std::string makeDeviceIdentifier(const SoapySDR::Kwargs &args,
 //#define AD9361_SPI_WRITE_DEBUG
 //#define AD9361_SPI_READ_DEBUG
 
-int spi_write_then_read(struct spi_device *spi,
-                        const unsigned char *txbuf, unsigned n_tx,
-                        unsigned char *rxbuf, unsigned n_rx)
+/* One AD9361 SPI transfer, under the transfer lock. Returns a negative errno on a failed
+ * transfer: the caller reports it once the lock is released. */
+static int spi_transfer_locked(struct spi_device *spi,
+                               const unsigned char *txbuf, unsigned n_tx,
+                               unsigned char *rxbuf, unsigned n_rx)
 {
     std::lock_guard<std::mutex> transfer_lock(spi_transfer_mutex);
     litex_m2sdr_device_desc_t fd = spi_get_fd(spi);
-    if (!fd)
-        throw std::runtime_error("spi_write_then_read(): invalid SPI device");
+    if (!fd) {
+        fprintf(stderr, "spi_write_then_read(): invalid SPI device\n");
+        return -ENODEV;
+    }
     void *conn = fd;
     if (!soapy_handle_is_fd(conn) && soapy_rf_op_timeout_expired()) {
         if (!soapy_rf_op_timed_out) {
@@ -551,7 +557,6 @@ int spi_write_then_read(struct spi_device *spi,
                 SOAPY_LITEETH_RF_OP_TIMEOUT_MS);
         }
         soapy_rf_op_timed_out = true;
-        soapy_rf_spi_failed();
         return -ETIMEDOUT;
     }
 
@@ -561,7 +566,6 @@ int spi_write_then_read(struct spi_device *spi,
 
         if (!m2sdr_ad9361_spi_read_checked(conn, reg, &rxbuf[0])) {
             fprintf(stderr, "spi_write_then_read(): AD9361 SPI read failed @0x%03x\n", reg);
-            soapy_rf_spi_failed();
             return -EIO;
         }
 
@@ -571,7 +575,6 @@ int spi_write_then_read(struct spi_device *spi,
 
         if (!m2sdr_ad9361_spi_write_checked(conn, reg, txbuf[2])) {
             fprintf(stderr, "spi_write_then_read(): AD9361 SPI write failed @0x%03x\n", reg);
-            soapy_rf_spi_failed();
             return -EIO;
         }
 
@@ -583,6 +586,20 @@ int spi_write_then_read(struct spi_device *spi,
     }
 
     return 0;
+}
+
+/* Called from the C AD9361 driver: neither throws nor unwinds with a C++ object alive. A
+ * failed transfer may longjmp() back to the m2sdr_*() call it was issued in, so it is only
+ * reported once the transfer lock (and any other destructor) is out of scope. */
+int spi_write_then_read(struct spi_device *spi,
+                        const unsigned char *txbuf, unsigned n_tx,
+                        unsigned char *rxbuf, unsigned n_rx)
+{
+    int rc = spi_transfer_locked(spi, txbuf, n_tx, rxbuf, n_rx);
+
+    if (rc < 0)
+        soapy_rf_spi_failed();
+    return rc;
 }
 
 /* AD9361 Delays */
