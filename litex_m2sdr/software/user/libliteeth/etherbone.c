@@ -468,7 +468,19 @@ void eb_drain(struct eb_connection *conn)
     eb_drain_direct_rx(conn);
 }
 
-static int eb_recv_read_reply(struct eb_connection *conn, uint8_t raw_pkt[20])
+/* Allocate the next reply-matching tag. 0 is reserved as a "no reply parsed
+ * yet" sentinel in the pipelined reader, so it is skipped on wrap-around. */
+static uint32_t eb_next_read_counter(struct eb_connection *conn)
+{
+    uint32_t base_ret_addr = ++conn->read_counter;
+
+    if (base_ret_addr == 0)
+        base_ret_addr = ++conn->read_counter;
+    return base_ret_addr;
+}
+
+/* base_ret_addr is the return address of the request: the gateware echoes it in its reply. */
+static int eb_recv_read_reply(struct eb_connection *conn, uint8_t raw_pkt[20], uint32_t base_ret_addr)
 {
     if (conn->is_direct) {
         int invalid = 0;
@@ -478,7 +490,8 @@ static int eb_recv_read_reply(struct eb_connection *conn, uint8_t raw_pkt[20])
 
             if (count < 0)
                 return eb_get_last_error(conn);
-            if (eb_validate_read_reply(raw_pkt, (size_t)count))
+            if (eb_validate_read_reply(raw_pkt, (size_t)count) &&
+                eb_get_be32(&raw_pkt[EB_ADDR_OFFSET]) == base_ret_addr)
                 return EB_ERR_OK;
             if (++invalid >= EB_MAX_INVALID_READ_REPLIES)
                 return eb_fail(conn, EB_ERR_IO);
@@ -517,14 +530,21 @@ static int eb_recv_read_reply(struct eb_connection *conn, uint8_t raw_pkt[20])
 static int eb_read32_once(struct eb_connection *conn, uint32_t addr, uint32_t *val)
 {
     uint8_t raw_pkt[20];
+    uint32_t base_ret_addr = 0;
 
     if (!val)
         return eb_fail(conn, EB_ERR_IO);
 
     eb_fill_read32(raw_pkt, addr);
 
-    if (conn->is_direct)
+    if (conn->is_direct) {
+        /* A fresh return address per request tells its reply from a late one to an earlier
+         * read, which the drain below only catches when it has already arrived. The bridge
+         * of a TCP connection does not echo the address, and a stream needs no tag. */
+        base_ret_addr = eb_next_read_counter(conn);
+        eb_put_be32(&raw_pkt[EB_ADDR_OFFSET], base_ret_addr);
         eb_drain_direct_rx(conn);
+    }
 
     if (eb_send(conn, raw_pkt, sizeof(raw_pkt)) < 0) {
         fprintf(stderr, "eb_read32: send failed\n");
@@ -532,7 +552,7 @@ static int eb_read32_once(struct eb_connection *conn, uint32_t addr, uint32_t *v
     }
 
     {
-        int err = eb_recv_read_reply(conn, raw_pkt);
+        int err = eb_recv_read_reply(conn, raw_pkt, base_ret_addr);
         if (err != EB_ERR_OK)
             return err;
     }
@@ -560,7 +580,8 @@ int eb_recv_read32(struct eb_connection *conn, uint32_t *val)
 
     if (!val)
         return eb_fail(conn, EB_ERR_IO);
-    err = eb_recv_read_reply(conn, raw_pkt);
+    /* These requests carry no tag: their replies are told apart by their order. */
+    err = eb_recv_read_reply(conn, raw_pkt, 0);
     if (err != EB_ERR_OK)
         return err;
     *val = eb_unfill_read32(raw_pkt);
@@ -626,17 +647,6 @@ static int eb_recv_bulk_read_reply(struct eb_connection *conn,
     }
 
     return EB_ERR_OK;
-}
-
-/* Allocate the next reply-matching tag. 0 is reserved as a "no reply parsed
- * yet" sentinel in the pipelined reader, so it is skipped on wrap-around. */
-static uint32_t eb_next_read_counter(struct eb_connection *conn)
-{
-    uint32_t base_ret_addr = ++conn->read_counter;
-
-    if (base_ret_addr == 0)
-        base_ret_addr = ++conn->read_counter;
-    return base_ret_addr;
 }
 
 /* Build and send one bulk-read request (rcount records, each returning to the
