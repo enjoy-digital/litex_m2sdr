@@ -513,6 +513,9 @@ class BaseSoC(SoCMini):
             # Ethernet TX FIFO level and dropped datagrams, for the flow control of the host.
             eth_tx_status   = with_eth,
 
+            # Losses of the TX stream before the gate: header resyncs, Ethernet MAC receive errors.
+            tx_loss_counters = True,
+
             # Timed TX (the TXRXHeader timed-TX gate is unconditional in this gateware).
             timed_tx        = True,
 
@@ -888,6 +891,14 @@ class BaseSoC(SoCMini):
                 self.eth_tx_status.fifo_level.eq(self.eth_tx_streamer.fifo.level),
                 self.eth_tx_status.drops.eq(self.eth_tx_dropper.drops),
             ]
+            # Frames damaged on the link, discarded by the MAC before the UDP port (LiteEthMAC does
+            # not expose the counters of its core).
+            eth_mac_rx = self.ethcore_etherbone.mac.core.rx_datapath
+            if hasattr(eth_mac_rx, "crc_errors"):
+                self.comb += [
+                    self.eth_tx_status.mac_crc_errors.eq(eth_mac_rx.crc_errors.status),
+                    self.eth_tx_status.mac_preamble_errors.eq(eth_mac_rx.preamble_errors.status),
+                ]
 
             self.eth_tx_streamer_started = Signal()
             eth_tx_streamer_primed = Signal()

@@ -836,12 +836,20 @@
       "reset": 1,
       "size": 1,
       "values": []
+     },
+     {
+      "description": "TX losses before the gate are counted: header tx_resyncs, Ethernet MAC receive errors (eth_tx_status).",
+      "name": "tx_loss_counters",
+      "offset": 16,
+      "reset": 1,
+      "size": 1,
+      "values": []
      }
     ],
     "name": "features",
     "offset": 4,
     "reset": null,
-    "size": 16
+    "size": 17
    },
    {
     "access": "ro",
@@ -1621,6 +1629,24 @@
     "offset": 8,
     "reset": null,
     "size": 32
+   },
+   {
+    "access": "ro",
+    "description": "Ethernet frames received with a bad CRC and discarded by the MAC (free-running).",
+    "fields": [],
+    "name": "mac_crc_errors",
+    "offset": 12,
+    "reset": null,
+    "size": 32
+   },
+   {
+    "access": "ro",
+    "description": "Ethernet frames received with a bad preamble and discarded by the MAC (free-running).",
+    "fields": [],
+    "name": "mac_preamble_errors",
+    "offset": 16,
+    "reset": null,
+    "size": 32
    }
   ],
   "eth_tx_streamer": [
@@ -2000,6 +2026,15 @@
     "name": "tx_lead",
     "offset": 68,
     "reset": 20000,
+    "size": 32
+   },
+   {
+    "access": "ro",
+    "description": "TX resync count: times the TX header extractor skipped words to find the start of a frame, after data lost before the gate (free-running). The frame whose start was lost is not transmitted, the RFIC airs zeros in its place.",
+    "fields": [],
+    "name": "tx_resyncs",
+    "offset": 72,
+    "reset": null,
     "size": 32
    }
   ],

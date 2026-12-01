@@ -61,13 +61,19 @@ class UDPTXStatus(LiteXModule):
     rate at which the board empties the FIFO: the one of its own sample clock.
     """
     def __init__(self, fifo_depth):
-        self.fifo_level = Signal(32) # i: words in the FIFO.
-        self.drops      = Signal(32) # i: packets dropped.
+        self.fifo_level          = Signal(32) # i: words in the FIFO.
+        self.drops               = Signal(32) # i: packets dropped.
+        self.mac_crc_errors      = Signal(32) # i: frames received with a bad CRC (MAC).
+        self.mac_preamble_errors = Signal(32) # i: frames received with a bad preamble (MAC).
 
         self._fifo_level = CSRStatus(32, description="Words of 64 bits in the Ethernet TX FIFO.")
         self._fifo_depth = CSRStatus(32, description="Depth of the Ethernet TX FIFO, in words of 64 bits.",
             reset = fifo_depth)
         self._drops      = CSRStatus(32, description="Datagrams dropped for lack of room in the Ethernet TX FIFO (free-running).")
+        # Losses before the FIFO, appended after the drops: frames that the MAC received damaged
+        # and discarded, whatever their destination (TX stream, Etherbone...).
+        self._mac_crc_errors      = CSRStatus(32, description="Ethernet frames received with a bad CRC and discarded by the MAC (free-running).")
+        self._mac_preamble_errors = CSRStatus(32, description="Ethernet frames received with a bad preamble and discarded by the MAC (free-running).")
 
         # # #
 
@@ -75,4 +81,6 @@ class UDPTXStatus(LiteXModule):
             self._fifo_level.status.eq(self.fifo_level),
             self._fifo_depth.status.eq(fifo_depth),
             self._drops.status.eq(self.drops),
+            self._mac_crc_errors.status.eq(self.mac_crc_errors),
+            self._mac_preamble_errors.status.eq(self.mac_preamble_errors),
         ]

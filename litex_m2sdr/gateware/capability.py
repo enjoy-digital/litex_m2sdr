@@ -34,7 +34,9 @@ class Capability(LiteXModule):
         # Stream.
         stream_counters=False, eth_tx_header=False, eth_tx_status=False,
         # RFIC TX gating.
-        txnrx_auto=False):
+        txnrx_auto=False,
+        # TX losses.
+        tx_loss_counters=False):
 
         # API Version.
         # ------------
@@ -72,6 +74,8 @@ class Capability(LiteXModule):
                 description="Ethernet TX FIFO level and dropped datagrams are readable: flow control of the host."),
             CSRField("txnrx_auto", size=1, offset=15, reset=int(txnrx_auto),
                 description="TX gating of the RFIC on the TXNRX pin (ad9361 txnrx_control, header tx_lead)."),
+            CSRField("tx_loss_counters", size=1, offset=16, reset=int(tx_loss_counters),
+                description="TX losses before the gate are counted: header tx_resyncs, Ethernet MAC receive errors (eth_tx_status)."),
             # Reserved bits for future features.
         ], description="Hardware feature presence bitfield.")
 

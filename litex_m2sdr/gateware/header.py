@@ -50,6 +50,8 @@ class HeaderInserterExtractor(LiteXModule):
         self.tx_offset      = Signal(64) # i  CSR: TX pipeline offset (ns).
         self.underflow      = Signal(32) # o  TX underflow count: timed frames that missed
                                          #    their air-time (dropped -> RFIC aired zeros).
+        self.resyncs        = Signal(32) # o  TX resync count: times words were skipped to find
+                                         #    the start of a frame (lost data before the gate).
 
         # RX timestamp plane correction (inserter only), the mirror of tx_offset: the inserted
         # timestamp marks the cycle the buffer starts forming (DMA plane), so rx_offset is
@@ -190,6 +192,19 @@ class HeaderInserterExtractor(LiteXModule):
                         NextState("GATE")
                     )
                 )
+
+            # Resyncs: the extractor skips the words that do not start a frame, counted once per
+            # skipped run. A packet link that lost data (an Ethernet datagram) completes a frame
+            # with the start of the next one, whose rest is skipped: the RFIC airs zeros for it.
+            skipping = Signal()
+            self.sync += [
+                If(fsm.ongoing("HEADER") & sink.valid,
+                    skipping.eq(~sink.first),
+                    If(~sink.first & ~skipping,
+                        self.resyncs.eq(self.resyncs + 1)
+                    )
+                )
+            ]
 
             # Timed gate. Decide on arrival (no tolerance window):
             #  - timestamp == 0  -> UNTIMED: transmit immediately (pass-through). Continuous
@@ -382,11 +397,17 @@ class TXRXHeader(LiteXModule):
             self._tx_lead      = CSRStorage(32, reset=20000, description=
                 "TX lead time (ns): the TX path of the RFIC is turned on this long before a timed "
                 "frame airs, when the TX gating of the RFIC (ad9361 txnrx_control.auto) is enabled.")
+            # TX resyncs, appended after the TX lead.
+            self._tx_resyncs   = CSRStatus(32, description=
+                "TX resync count: times the TX header extractor skipped words to find the start of a "
+                "frame, after data lost before the gate (free-running). The frame whose start was "
+                "lost is not transmitted, the RFIC airs zeros in its place.")
             self.comb += [
                 self.tx.tx_offset.eq(self._tx_offset.storage),
                 self._tx_underflow.status.eq(self.tx.underflow),
                 self.rx.rx_offset.eq(self._rx_offset.storage),
                 self.tx.tx_lead.eq(self._tx_lead.storage),
+                self._tx_resyncs.status.eq(self.tx.resyncs),
             ]
             self.sync += [
                 # Reset.
