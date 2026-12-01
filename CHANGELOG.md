@@ -105,6 +105,7 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 - With an older gateware, `m2sdr_play` sends at the sample rate on the clock of the host, from the SigMF metadata or `--sample-rate`.
 - Fixed the start of an Ethernet RX stream: about `110 KB` of old samples, left in the RFIC RX FIFO, opened it with compressed timestamps. The gateware drains them while the UDP streamer is disabled, and `libm2sdr` waits `10 ms` for it before enabling the streamer.
 - Fixed a loss of the Ethernet control link: a full TX FIFO stalled the receive path of the whole LiteEth core, so the board stopped answering while the timed TX gate held a frame. The datagrams that do not fit are now dropped.
+- Fixed the TX stream of the SoapySDR driver over Ethernet when the first write comes late after the activation, or after a pause: the driver paced its writes from the activation and sent the samples of the delay at once, and the TX FIFO dropped them (about `8%` of a 4 s stream written `300 ms` after the activation). The pacing now starts again from the write when it is behind by more than half of the FIFO.
 - Fixed the sample streams of several Ethernet boards on one host, and of two programs on one board: they all received on UDP port 2345, and one of them took the datagrams of the others. A stream that finds the port taken receives on a free one and tells it to the board.
 
 [> 2026 Q2 to date (Apr - Jun)

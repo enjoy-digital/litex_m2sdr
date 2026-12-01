@@ -168,6 +168,9 @@ static TimedTxMode get_kwargs_timed_tx_mode(
 
 #if USE_LITEETH
 static constexpr uint64_t LITEETH_PACE_RESYNC_BUFFERS = 1024;
+/* Ethernet TX FIFO of the gateware: the pacing restarts its timeline when it is behind by more
+ * than half of it, as catching up at the line rate would overflow it. */
+static constexpr double LITEETH_TX_FIFO_BYTES = 256.0 * 1024.0;
 static constexpr size_t VRT_SIGNAL_HEADER_BYTES = 20;
 static constexpr size_t VRT_RX_DATA_WORDS_DEFAULT = 256;
 static constexpr size_t VRT_RX_PAYLOAD_BYTES_DEFAULT = VRT_RX_DATA_WORDS_DEFAULT * sizeof(uint32_t);
@@ -1731,19 +1734,43 @@ void SoapyLiteXM2SDR::releaseWriteBuffer(
                     /* Keep pacing on the previous anchors. */
                 }
             }
-            const long long samples =
-                static_cast<long long>(_tx_stream.paced_buffers) *
-                static_cast<long long>(mtu);
-            const long long elapsed_ns =
-                samples_to_ns(_tx_stream.samplerate, samples);
-            const long long anchor_offset_ns = _tx_stream.pace_board_valid
-                ? (_tx_stream.pace_board_start_ns + elapsed_ns -
-                   _tx_stream.pace_board_anchor_ns)
-                : elapsed_ns;
-            const auto target =
-                _tx_stream.pace_host_anchor +
-                std::chrono::nanoseconds(anchor_offset_ns);
+            auto pace_target = [&]() {
+                const long long samples =
+                    static_cast<long long>(_tx_stream.paced_buffers) *
+                    static_cast<long long>(mtu);
+                const long long elapsed_ns =
+                    samples_to_ns(_tx_stream.samplerate, samples);
+                const long long anchor_offset_ns = _tx_stream.pace_board_valid
+                    ? (_tx_stream.pace_board_start_ns + elapsed_ns -
+                       _tx_stream.pace_board_anchor_ns)
+                    : elapsed_ns;
+                return _tx_stream.pace_host_anchor +
+                    std::chrono::nanoseconds(anchor_offset_ns);
+            };
+            auto target = pace_target();
             const auto now = std::chrono::steady_clock::now();
+            /* The timeline starts at the activation: a first write long after it, a pause between
+             * bursts or a stall of the writer leaves it behind, and catching up at the line rate
+             * would overflow the FIFO. Behind by more than half of the FIFO, the timeline starts
+             * again from this buffer. */
+            const double bytes_per_s =
+                _tx_stream.samplerate * _nChannels * _bytesPerComplex;
+            const auto max_lag = std::chrono::nanoseconds(
+                static_cast<long long>(0.5e9 * LITEETH_TX_FIFO_BYTES / bytes_per_s));
+            if (now - target > max_lag) {
+                _tx_stream.paced_buffers = 0;
+                _tx_stream.pace_host_anchor = now;
+                if (_tx_stream.pace_board_valid) {
+                    try {
+                        _tx_stream.pace_board_anchor_ns = this->getHardwareTime("");
+                        _tx_stream.pace_host_anchor = std::chrono::steady_clock::now();
+                        _tx_stream.pace_board_start_ns = _tx_stream.pace_board_anchor_ns;
+                    } catch (const std::exception &) {
+                        _tx_stream.pace_board_valid = false;
+                    }
+                }
+                target = pace_target();
+            }
             if (target > now)
                 std::this_thread::sleep_until(target);
         }
