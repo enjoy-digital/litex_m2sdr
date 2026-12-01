@@ -112,12 +112,15 @@ bool m2sdr_ad9361_spi_xfer_checked(void *conn, uint8_t len, uint8_t *mosi, uint8
     /* Keep the helper synchronous so the caller sees a simple register-style
      * interface even though the FPGA block is command based. */
     for (int timeout = m2sdr_ad9361_spi_timeout_us(conn); timeout > 0; timeout--) {
-        if ((m2sdr_readl(conn, CSR_AD9361_SPI_STATUS_ADDR) & 0x1) == SPI_STATUS_DONE) {
+        uint32_t status = m2sdr_readl(conn, CSR_AD9361_SPI_STATUS_ADDR);
+
+        /* A failed read returns all ones, which would pass for done. */
+        if (!m2sdr_ad9361_bus_ok(conn))
+            return false;
+        if ((status & 0x1) == SPI_STATUS_DONE) {
             done = true;
             break;
         }
-        if (!m2sdr_ad9361_bus_ok(conn))
-            return false;
         usleep(1);
     }
 #else
