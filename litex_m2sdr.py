@@ -1421,10 +1421,10 @@ class BaseSoC(SoCMini):
             if eth_phy == "5000baser":
                 # The BASE-R wrapper owns its transceiver clock constraints.
                 self.eth_phy.add_timing_constraints(platform)
-            else:
-                platform.add_period_constraint(self.eth_phy.txoutclk, 1e9/(self.eth_phy.tx_clk_freq/2))
-                platform.add_period_constraint(self.eth_phy.rxoutclk, 1e9/(self.eth_phy.tx_clk_freq/2))
-            platform.add_false_path_constraints(self.eth_phy.txoutclk, self.eth_phy.rxoutclk, self.crg.cd_sys.clk)
+                platform.add_false_path_constraints(self.eth_phy.txoutclk, self.eth_phy.rxoutclk, self.crg.cd_sys.clk)
+            # 1000BASE-X/2500BASE-X: constrained at the transceiver's output clocks by
+            # add_ethernet_timing_constraints() (see add_shared_etherbone), so eth_tx/eth_rx and the
+            # gearbox's half-rate clocks stay generated clocks of the PHY's PLLs/MMCMs.
             if eth_phy == "2500basex":
                 # The two halves of the RX gearbox exchange state/data on each
                 # 312.5MHz cycle. The named half-rate fabric net is optimized
@@ -1577,15 +1577,7 @@ class BaseSoC(SoCMini):
         self.add_module(name="etherbone", module=etherbone)
         self.bus.add_master(name="etherbone", master=etherbone.wishbone.bus)
 
-        eth_rx_clk = getattr(phy, "crg", phy).cd_eth_rx.clk
-        eth_tx_clk = getattr(phy, "crg", phy).cd_eth_tx.clk
-        self.platform.add_period_constraint(eth_rx_clk, 1e9/phy.rx_clk_freq)
-        if eth_rx_clk is not eth_tx_clk:
-            self.platform.add_period_constraint(eth_tx_clk, 1e9/phy.tx_clk_freq)
-            self.platform.add_false_path_constraints(
-                self.crg.cd_sys.clk, eth_rx_clk, eth_tx_clk)
-        else:
-            self.platform.add_false_path_constraints(self.crg.cd_sys.clk, eth_rx_clk)
+        self.add_ethernet_timing_constraints(phy)
 
     def add_usb3(self, platform, sys_clk_freq, sfp=0, vid=USB3_VID, pid=USB3_PID, with_debug=False):
         """USB3 host interface on a baseboard SFP cage (USB3-PIPE, SFP-to-USB3 adapter): EP0
