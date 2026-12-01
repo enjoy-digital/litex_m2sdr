@@ -927,6 +927,7 @@ void m2sdr_close(struct m2sdr_dev *dev)
 #endif
 
     dev->ad9361_phy = NULL;
+    dev->ad9361_phy_bound = false;
     free(dev->rf_init_param);
     dev->rf_init_param = NULL;
     pthread_mutex_destroy(&dev->reg_lock);

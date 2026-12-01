@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <time.h>
+#include <setjmp.h>
 
 #include "ad9361.h"
 #include "ad9361_api.h"
@@ -77,18 +78,21 @@ static int m2sdr_log_enabled = M2SDR_LOG_ENABLED ? 1 : 0;
  * single implicit active device. libm2sdr keeps that glue local here. */
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201112L)
 static _Thread_local struct m2sdr_dev *tls_rf_dev;
+static _Thread_local jmp_buf *tls_rf_abort;
 #ifdef USE_LITEETH
 static _Thread_local uint64_t tls_rf_init_deadline_us;
 static _Thread_local bool tls_rf_init_timed_out;
 #endif
 #elif defined(__GNUC__) || defined(__clang__)
 static __thread struct m2sdr_dev *tls_rf_dev;
+static __thread jmp_buf *tls_rf_abort;
 #ifdef USE_LITEETH
 static __thread uint64_t tls_rf_init_deadline_us;
 static __thread bool tls_rf_init_timed_out;
 #endif
 #else
 static struct m2sdr_dev *tls_rf_dev;
+static jmp_buf *tls_rf_abort;
 #ifdef USE_LITEETH
 static uint64_t tls_rf_init_deadline_us;
 static bool tls_rf_init_timed_out;
@@ -306,6 +310,55 @@ static int m2sdr_require_phy(struct m2sdr_dev *dev, struct ad9361_rf_phy **phy_o
     *phy_out = phy;
     return M2SDR_ERR_OK;
 }
+
+/* An aborted driver call leaves the driver's view of the chip stale, so a
+ * handle that created its driver state drops it, with the configuration it
+ * had applied, and needs a fresh m2sdr_apply_config(). The driver has no
+ * teardown API: that state is leaked. State bound with m2sdr_rf_bind() is
+ * left to its owner. */
+static int m2sdr_rf_aborted(struct m2sdr_dev *dev)
+{
+    int rc = m2sdr_transport_error(dev);
+
+    tls_rf_abort = NULL;
+    if (dev && !dev->ad9361_phy_bound) {
+        dev->ad9361_phy = NULL;
+        dev->rf_last_config_valid = 0;
+    }
+#ifdef USE_LITEETH
+    m2sdr_clear_rf_init_timeout();
+    if (tls_rf_init_timed_out) {
+        tls_rf_init_timed_out = false;
+        rc = M2SDR_ERR_TIMEOUT;
+    }
+#endif
+    /* The interface scans put the FPGA's PRBS in place of the TX stream, and
+     * no bring-up switches it back: the chip's reset only ends the chip's own
+     * test modes. Written last, the transport's error being read above. */
+    if (dev)
+        (void)m2sdr_reg_write(dev, CSR_AD9361_PRBS_TX_ADDR, 0);
+    return rc;
+}
+
+/* The AD9361 driver ignores most SPI errors and computes on: a failed read
+ * leaves a clock divider at 0 and it then divides by the resulting rate
+ * (SIGFPE). So each libm2sdr entry into the driver arms an abort point, and a
+ * failed transaction unwinds straight back to it rather than returning into
+ * the driver. An entry nested in another shares the outer abort point. */
+#define M2SDR_RF_RETURN_GUARDED(dev, call)          \
+    do {                                            \
+        jmp_buf abort_point;                        \
+        int guarded_rc;                             \
+                                                    \
+        if (tls_rf_abort)                           \
+            return (call);                          \
+        if (setjmp(abort_point))                    \
+            return m2sdr_rf_aborted(dev);           \
+        tls_rf_abort = &abort_point;                \
+        guarded_rc = (call);                        \
+        tls_rf_abort = NULL;                        \
+        return guarded_rc;                          \
+    } while (0)
 
 static int m2sdr_validate_config_values(const struct m2sdr_config *cfg)
 {
@@ -1822,6 +1875,14 @@ static int m2sdr_run_bist(const struct m2sdr_config *cfg, struct m2sdr_dev *dev,
 /* AD9361 platform hooks */
 /*-----------------------*/
 
+/* Unwind to the libm2sdr entry point that armed an abort point, if any; see
+ * M2SDR_RF_RETURN_GUARDED. */
+void m2sdr_rf_spi_failed(void)
+{
+    if (tls_rf_abort)
+        longjmp(*tls_rf_abort, 1);
+}
+
 /* Bridge the AD9361 platform SPI callback onto libm2sdr's backend-neutral
  * SPI helpers. */
 int M2SDR_WEAK spi_write_then_read(struct spi_device *spi,
@@ -1839,6 +1900,7 @@ int M2SDR_WEAK spi_write_then_read(struct spi_device *spi,
         tls_rf_init_timed_out = true;
         M2SDR_LOGF("AD9361 SPI transaction aborted after %d ms RF init timeout.\n",
             M2SDR_LITEETH_RF_INIT_TIMEOUT_MS);
+        m2sdr_rf_spi_failed();
         return -ETIMEDOUT;
     }
 #endif
@@ -1851,12 +1913,14 @@ int M2SDR_WEAK spi_write_then_read(struct spi_device *spi,
         uint16_t reg = (txbuf[0] << 8) | txbuf[1];
         if (!m2sdr_ad9361_spi_read_checked(conn, reg, &rxbuf[0])) {
             M2SDR_LOGF("AD9361 SPI read 0x%03x failed.\n", reg);
+            m2sdr_rf_spi_failed();
             return -1;
         }
     } else if (n_tx == 3 && n_rx == 0) {
         uint16_t reg = (txbuf[0] << 8) | txbuf[1];
         if (!m2sdr_ad9361_spi_write_checked(conn, reg, txbuf[2])) {
             M2SDR_LOGF("AD9361 SPI write 0x%03x failed.\n", reg);
+            m2sdr_rf_spi_failed();
             return -1;
         }
     } else {
@@ -2016,6 +2080,7 @@ int m2sdr_rf_bind(struct m2sdr_dev *dev, void *phy)
         return M2SDR_ERR_STATE;
 
     dev->ad9361_phy = (struct ad9361_rf_phy *)phy;
+    dev->ad9361_phy_bound = phy != NULL;
     if (phy)
         tls_rf_dev = dev;
 
@@ -2138,7 +2203,7 @@ static void m2sdr_publish_active_bandwidth(struct m2sdr_dev *dev, int64_t bw)
 #endif
 }
 
-int m2sdr_apply_config(struct m2sdr_dev *dev, const struct m2sdr_config *cfg)
+static int m2sdr_apply_config_unguarded(struct m2sdr_dev *dev, const struct m2sdr_config *cfg)
 {
     void *conn;
     struct ad9361_rf_phy *phy;
@@ -2241,10 +2306,6 @@ int m2sdr_apply_config(struct m2sdr_dev *dev, const struct m2sdr_config *cfg)
 #endif
     rc = ad9361_init(&dev->ad9361_phy, init_param, 1);
 #ifdef USE_LITEETH
-    if (dev->transport == M2SDR_TRANSPORT_LITEETH && tls_rf_init_timed_out) {
-        m2sdr_clear_rf_init_timeout();
-        return M2SDR_ERR_TIMEOUT;
-    }
     if (dev->transport == M2SDR_TRANSPORT_LITEETH)
         m2sdr_clear_rf_init_timeout();
 #endif
@@ -2312,8 +2373,13 @@ int m2sdr_apply_config(struct m2sdr_dev *dev, const struct m2sdr_config *cfg)
     return M2SDR_ERR_OK;
 }
 
-int m2sdr_apply_config_if_needed(struct m2sdr_dev *dev,
-                                 const struct m2sdr_config *cfg)
+int m2sdr_apply_config(struct m2sdr_dev *dev, const struct m2sdr_config *cfg)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_apply_config_unguarded(dev, cfg));
+}
+
+static int m2sdr_apply_config_if_needed_unguarded(struct m2sdr_dev *dev,
+                                                  const struct m2sdr_config *cfg)
 {
     struct m2sdr_config normalized;
     int rc;
@@ -2338,10 +2404,16 @@ int m2sdr_apply_config_if_needed(struct m2sdr_dev *dev,
     return m2sdr_apply_config(dev, cfg);
 }
 
+int m2sdr_apply_config_if_needed(struct m2sdr_dev *dev, const struct m2sdr_config *cfg)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_apply_config_if_needed_unguarded(dev, cfg));
+}
+
 /* Program one LO frequency on the already-initialized AD9361 instance. */
 static void m2sdr_apply_rx_qec_kexp(struct ad9361_rf_phy *phy);
 
-int m2sdr_set_frequency(struct m2sdr_dev *dev, enum m2sdr_direction direction, uint64_t freq)
+static int m2sdr_set_frequency_unguarded(struct m2sdr_dev *dev, enum m2sdr_direction direction,
+                                         uint64_t freq)
 {
     struct ad9361_rf_phy *phy;
     int rc;
@@ -2370,6 +2442,11 @@ int m2sdr_set_frequency(struct m2sdr_dev *dev, enum m2sdr_direction direction, u
     return M2SDR_ERR_OK;
 }
 
+int m2sdr_set_frequency(struct m2sdr_dev *dev, enum m2sdr_direction direction, uint64_t freq)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_frequency_unguarded(dev, direction, freq));
+}
+
 /* Apply the RX quadrature-tracking loop gain (K_exp). The AD9361 driver default
  * (0x15) leaves the loop inert -> ~25 dBc image rejection = a 3.5-7% EVM floor
  * that corrupts wideband PDSCH LDPC (coherent image, HARQ-combining cannot help);
@@ -2385,7 +2462,7 @@ static void m2sdr_apply_rx_qec_kexp(struct ad9361_rf_phy *phy)
 }
 
 /* Program a common sample rate on both RX and TX paths. */
-int m2sdr_set_sample_rate(struct m2sdr_dev *dev, int64_t rate)
+static int m2sdr_set_sample_rate_unguarded(struct m2sdr_dev *dev, int64_t rate)
 {
     struct ad9361_rf_phy *phy;
     uint32_t actual_rate;
@@ -2444,8 +2521,13 @@ int m2sdr_set_sample_rate(struct m2sdr_dev *dev, int64_t rate)
     return M2SDR_ERR_OK;
 }
 
+int m2sdr_set_sample_rate(struct m2sdr_dev *dev, int64_t rate)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_sample_rate_unguarded(dev, rate));
+}
+
 /* Program a common RF bandwidth on both RX and TX paths. */
-int m2sdr_set_bandwidth(struct m2sdr_dev *dev, int64_t bw)
+static int m2sdr_set_bandwidth_unguarded(struct m2sdr_dev *dev, int64_t bw)
 {
     struct ad9361_rf_phy *phy;
     int rc;
@@ -2464,6 +2546,11 @@ int m2sdr_set_bandwidth(struct m2sdr_dev *dev, int64_t bw)
         return M2SDR_ERR_IO;
     m2sdr_publish_active_bandwidth(dev, bw);
     return M2SDR_ERR_OK;
+}
+
+int m2sdr_set_bandwidth(struct m2sdr_dev *dev, int64_t bw)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_bandwidth_unguarded(dev, bw));
 }
 
 /* Nominal increment of the board time: 10 ns per tick of its 100 MHz clock, Q8.24. */
@@ -2571,8 +2658,8 @@ int m2sdr_get_refclk_ppm_window(struct m2sdr_dev *dev, double *ppm_min, double *
 #endif
 }
 
-int m2sdr_set_channel_mode(struct m2sdr_dev *dev, unsigned channel_count,
-                           unsigned rx_channel, unsigned tx_channel)
+static int m2sdr_set_channel_mode_unguarded(struct m2sdr_dev *dev, unsigned channel_count,
+                                            unsigned rx_channel, unsigned tx_channel)
 {
     struct ad9361_rf_phy *phy;
     struct ad9361_rf_phy *new_phy = NULL;
@@ -2636,6 +2723,13 @@ int m2sdr_set_channel_mode(struct m2sdr_dev *dev, unsigned channel_count,
     return M2SDR_ERR_OK;
 }
 
+int m2sdr_set_channel_mode(struct m2sdr_dev *dev, unsigned channel_count,
+                           unsigned rx_channel, unsigned tx_channel)
+{
+    M2SDR_RF_RETURN_GUARDED(dev,
+        m2sdr_set_channel_mode_unguarded(dev, channel_count, rx_channel, tx_channel));
+}
+
 /* Return the currently bound AD9361 phy handle (NULL when uninitialized).
  * Callers caching the handle must refresh it after m2sdr_set_channel_mode(). */
 void *m2sdr_rf_phy(struct m2sdr_dev *dev)
@@ -2645,7 +2739,7 @@ void *m2sdr_rf_phy(struct m2sdr_dev *dev)
 
 /* Read back the stream sample rate (the rate the host observes), applying the
  * inverse of the conversions used by m2sdr_set_sample_rate(). */
-int m2sdr_get_sample_rate(struct m2sdr_dev *dev, int64_t *rate)
+static int m2sdr_get_sample_rate_unguarded(struct m2sdr_dev *dev, int64_t *rate)
 {
     struct ad9361_rf_phy *phy;
     uint32_t hw_rate = 0;
@@ -2668,8 +2762,14 @@ int m2sdr_get_sample_rate(struct m2sdr_dev *dev, int64_t *rate)
     return M2SDR_ERR_OK;
 }
 
+int m2sdr_get_sample_rate(struct m2sdr_dev *dev, int64_t *rate)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_get_sample_rate_unguarded(dev, rate));
+}
+
 /* Apply one direction-specific gain setting to the initialized AD9361. */
-int m2sdr_set_gain(struct m2sdr_dev *dev, enum m2sdr_direction direction, int64_t gain)
+static int m2sdr_set_gain_unguarded(struct m2sdr_dev *dev, enum m2sdr_direction direction,
+                                    int64_t gain)
 {
     struct ad9361_rf_phy *phy;
     int rc;
@@ -2703,6 +2803,11 @@ int m2sdr_set_gain(struct m2sdr_dev *dev, enum m2sdr_direction direction, int64_
     return M2SDR_ERR_OK;
 }
 
+int m2sdr_set_gain(struct m2sdr_dev *dev, enum m2sdr_direction direction, int64_t gain)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_gain_unguarded(dev, direction, gain));
+}
+
 int m2sdr_set_rx_gain_mode_all(struct m2sdr_dev *dev, enum m2sdr_rx_gain_mode mode)
 {
     int rc;
@@ -2713,8 +2818,8 @@ int m2sdr_set_rx_gain_mode_all(struct m2sdr_dev *dev, enum m2sdr_rx_gain_mode mo
     return m2sdr_set_rx_gain_mode(dev, 1, mode);
 }
 
-int m2sdr_set_rx_gain_mode(struct m2sdr_dev *dev, unsigned channel,
-                           enum m2sdr_rx_gain_mode mode)
+static int m2sdr_set_rx_gain_mode_unguarded(struct m2sdr_dev *dev, unsigned channel,
+                                            enum m2sdr_rx_gain_mode mode)
 {
     struct ad9361_rf_phy *phy;
     uint8_t ad9361_mode;
@@ -2739,8 +2844,13 @@ int m2sdr_set_rx_gain_mode(struct m2sdr_dev *dev, unsigned channel,
     return M2SDR_ERR_OK;
 }
 
-int m2sdr_get_rx_gain_mode(struct m2sdr_dev *dev, unsigned channel,
-                           enum m2sdr_rx_gain_mode *mode)
+int m2sdr_set_rx_gain_mode(struct m2sdr_dev *dev, unsigned channel, enum m2sdr_rx_gain_mode mode)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_rx_gain_mode_unguarded(dev, channel, mode));
+}
+
+static int m2sdr_get_rx_gain_mode_unguarded(struct m2sdr_dev *dev, unsigned channel,
+                                            enum m2sdr_rx_gain_mode *mode)
 {
     struct ad9361_rf_phy *phy;
     uint8_t ad9361_mode = RF_GAIN_MGC;
@@ -2761,6 +2871,11 @@ int m2sdr_get_rx_gain_mode(struct m2sdr_dev *dev, unsigned channel,
     return m2sdr_from_ad9361_gain_mode(ad9361_mode, mode);
 }
 
+int m2sdr_get_rx_gain_mode(struct m2sdr_dev *dev, unsigned channel, enum m2sdr_rx_gain_mode *mode)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_get_rx_gain_mode_unguarded(dev, channel, mode));
+}
+
 /* Convenience wrapper for the RX LO frequency setter. */
 int m2sdr_set_rx_frequency(struct m2sdr_dev *dev, uint64_t freq)
 {
@@ -2779,7 +2894,7 @@ int m2sdr_set_rx_gain(struct m2sdr_dev *dev, int64_t gain)
     return m2sdr_set_gain(dev, M2SDR_RX, gain);
 }
 
-int m2sdr_set_rx_gain_chan(struct m2sdr_dev *dev, unsigned channel, int64_t gain)
+static int m2sdr_set_rx_gain_chan_unguarded(struct m2sdr_dev *dev, unsigned channel, int64_t gain)
 {
     struct ad9361_rf_phy *phy;
     int rc;
@@ -2803,12 +2918,17 @@ int m2sdr_set_rx_gain_chan(struct m2sdr_dev *dev, unsigned channel, int64_t gain
     return M2SDR_ERR_OK;
 }
 
+int m2sdr_set_rx_gain_chan(struct m2sdr_dev *dev, unsigned channel, int64_t gain)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_rx_gain_chan_unguarded(dev, channel, gain));
+}
+
 int m2sdr_set_tx_att(struct m2sdr_dev *dev, int64_t attenuation_db)
 {
     return m2sdr_set_gain(dev, M2SDR_TX, attenuation_db);
 }
 
-int m2sdr_set_rfic_loopback(struct m2sdr_dev *dev, uint8_t mode)
+static int m2sdr_set_rfic_loopback_unguarded(struct m2sdr_dev *dev, uint8_t mode)
 {
     struct ad9361_rf_phy *phy;
     int rc;
@@ -2828,6 +2948,11 @@ int m2sdr_set_rfic_loopback(struct m2sdr_dev *dev, uint8_t mode)
     return M2SDR_ERR_OK;
 }
 
+int m2sdr_set_rfic_loopback(struct m2sdr_dev *dev, uint8_t mode)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_rfic_loopback_unguarded(dev, mode));
+}
+
 int m2sdr_set_fpga_prbs_tx(struct m2sdr_dev *dev, bool enable)
 {
     if (!dev)
@@ -2842,7 +2967,7 @@ int m2sdr_get_fpga_prbs_rx_synced(struct m2sdr_dev *dev, bool *synced)
     return m2sdr_read_prbs_synced(dev, synced);
 }
 
-int m2sdr_rf_calibrate_interface_delay(struct m2sdr_dev *dev)
+static int m2sdr_rf_calibrate_interface_delay_unguarded(struct m2sdr_dev *dev)
 {
     struct ad9361_rf_phy *phy;
     int rc;
@@ -2852,4 +2977,9 @@ int m2sdr_rf_calibrate_interface_delay(struct m2sdr_dev *dev)
         return rc;
 
     return m2sdr_calibrate_interface_delay(dev, phy);
+}
+
+int m2sdr_rf_calibrate_interface_delay(struct m2sdr_dev *dev)
+{
+    M2SDR_RF_RETURN_GUARDED(dev, m2sdr_rf_calibrate_interface_delay_unguarded(dev));
 }

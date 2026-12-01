@@ -153,13 +153,19 @@ int spi_write_then_read(struct spi_device *spi,
 {
     (void)spi;
     void *conn = scan_get_conn();
+    bool ok;
 
     if (n_tx == 2 && n_rx == 1) {
-        rxbuf[0] = m2sdr_ad9361_spi_read(conn, txbuf[0] << 8 | txbuf[1]);
+        ok = m2sdr_ad9361_spi_read_checked(conn, txbuf[0] << 8 | txbuf[1], &rxbuf[0]);
     } else if (n_tx == 3 && n_rx == 0) {
-        m2sdr_ad9361_spi_write(conn, txbuf[0] << 8 | txbuf[1], txbuf[2]);
+        ok = m2sdr_ad9361_spi_write_checked(conn, txbuf[0] << 8 | txbuf[1], txbuf[2]);
     } else {
         fprintf(stderr, "Unsupported SPI transfer n_tx=%u n_rx=%u\n", n_tx, n_rx);
+        return -1;
+    }
+    if (!ok) {
+        /* Ends the m2sdr_*() call the transfer was issued in, if any. */
+        m2sdr_rf_spi_failed();
         return -1;
     }
 

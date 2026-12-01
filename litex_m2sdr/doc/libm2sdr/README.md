@@ -189,6 +189,12 @@ For runtime retunes or small adjustments, prefer the per-field setters such as
 `m2sdr_set_tx_att()`. These setters require an RFIC that was already brought up
 with `m2sdr_apply_config()` or an advanced integration path such as SoapySDR.
 
+An AD9361 transfer that fails ends the RF call it happens in with an error,
+`M2SDR_ERR_TIMEOUT` when the link timed out. The RFIC is left where that call
+had it, so the handle drops its RF state: call `m2sdr_apply_config()` again
+once the link is back. RF state bound with `m2sdr_rf_bind()` is kept, and
+bringing the RFIC up again is up to its owner.
+
 ## RX gain mode
 
 `m2sdr_config_init()` defaults RX gain control to manual mode and programs

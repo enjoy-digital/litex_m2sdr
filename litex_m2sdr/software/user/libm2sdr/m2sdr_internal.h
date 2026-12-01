@@ -112,6 +112,7 @@ struct m2sdr_dev {
     uint32_t loss_tx_events_base, loss_tx_events_final;
     uint64_t pcie_tx_underflow_buffers;
     struct ad9361_rf_phy *ad9361_phy;
+    bool ad9361_phy_bound; /* owned by the m2sdr_rf_bind() caller */
     /* Per-device snapshot of the AD9361_InitParam used at RF bring-up.
      * The header-defined default_init_param template is per translation
      * unit, so it can neither be shared across files nor across devices;
