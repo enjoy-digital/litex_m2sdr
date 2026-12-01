@@ -55,7 +55,6 @@ from litex_m2sdr.gateware.clock_discipline import MMCMPhaseDiscipline, PTPClock1
 from litex_m2sdr.gateware.si5351           import SI5351
 from litex_m2sdr.gateware.ad9361.core import AD9361RFIC
 from litex_m2sdr.gateware.qpll        import SharedQPLL
-from litex_m2sdr.gateware.openxc7_flow import add_openxc7_flow
 from litex_m2sdr.gateware.time        import TimeGenerator, TimeNsToPS
 from litex_m2sdr.gateware.ptp_discipline import PTPTimeDiscipline, TimeDisciplineCDC
 from litex_m2sdr.gateware.ptp_identity   import PTPIdentityTracker
@@ -596,9 +595,7 @@ class BaseSoC(SoCMini):
 
         # XADC -------------------------------------------------------------------------------------
 
-        # Not placed by openXC7/nextpnr yet (openXC7/nextpnr#250).
-        if toolchain == "vivado":
-            self.xadc = S7SystemMonitor()
+        self.xadc = S7SystemMonitor()
 
         # DNA --------------------------------------------------------------------------------------
 
@@ -1477,8 +1474,6 @@ class BaseSoC(SoCMini):
 
     def add_openxc7_support(self, sys_clk_freq, with_pcie=False, pcie_ip_sources=None, with_usb3=False):
         platform = self.platform
-        # Synthesis and bitstream steps specific to this flow (techmaps, bitstream fix-ups).
-        add_openxc7_flow(platform)
         if with_pcie:
             # The pcie_s7 wrapper is a Vivado-generated IP (pcie_7x): without Vivado it cannot be
             # generated during the build, so reuse the plain Verilog sources a previous Vivado
@@ -1882,6 +1877,7 @@ def main():
     # Build/Load/Utilities.
     parser.add_argument("--variant",          default="m2",              help="Design variant.", choices=["m2", "baseboard", "rpi5hat"])
     parser.add_argument("--toolchain",        default="vivado",          help="FPGA toolchain (openxc7: experimental, build-only).", choices=["vivado", "openxc7"])
+    parser.add_argument("--nextpnr-seed",     default=1, type=int,       help="nextpnr seed (--toolchain=openxc7).")
     parser.add_argument("--sys-clk-freq",     default=None, type=float,  help="System clock frequency in Hz (default: 100MHz with Ethernet, 125MHz otherwise).")
     parser.add_argument("--reset",            action="store_true",       help="Reset the device.")
     parser.add_argument("--build",            action="store_true",       help="Build bitstream.")
@@ -2144,6 +2140,8 @@ def main():
             vivado_route_directive               = "AggressiveExplore",
             vivado_post_route_phys_opt_directive = "AggressiveExplore",
         )
+    if args.toolchain == "openxc7":
+        build_kwargs.update(seed=args.nextpnr_seed)
     builder.build(build_name=get_build_name(), run=args.build, **build_kwargs)
 
     # Generate LitePCIe Driver.
