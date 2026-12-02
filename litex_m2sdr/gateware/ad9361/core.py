@@ -191,24 +191,27 @@ class AD9361TXNRXAuto(LiteXModule):
     module drives it:
     - lead:  the timed-TX gate holds a stamped burst whose air-time is less than the lead time
              away (input from the TX header extractor): the TX path powers up before the burst.
-    - data:  non-zero samples reach the PHY (rfic domain): the TX path stays on.
+    - data:  non-zero samples enter the TX sample delay or leave it for the PHY (rfic domain):
+             the TX path is on from the delay before they air until they are out.
     - hold:  the TX path stays on hold_cycles (sys clock) after the last of them, so that zero
              samples inside a burst and the end of the burst go out.
-    Between bursts the DMA ring carries zero buffers: the samples are all zero and TX goes off.
+    Between bursts the DMA ring carries zero buffers, or nothing: TX goes off.
     """
     def __init__(self, data_width=64, activity_cycles=256):
         self.lead        = Signal()           # i (sys):  a timed burst airs within the lead time.
-        self.tx_valid    = Signal()           # i (rfic): PHY sample handshake.
-        self.tx_data     = Signal(data_width) # i (rfic): PHY sample (ia/qa/ib/qb).
+        self.tx_valid    = Signal()           # i (rfic): PHY word slot.
+        self.tx_data     = Signal(data_width) # i (rfic): sample entering the delay (ia/qa/ib/qb).
+        self.tx_data_out = Signal(data_width) # i (rfic): sample leaving the delay, to the PHY.
         self.hold_cycles = Signal(32)         # i (sys):  TX on time after the last non-zero sample.
         self.txnrx       = Signal()           # o (sys):  TXNRX pin (1: TX on).
 
         # # #
 
-        # Non-zero samples at the PHY (rfic), in two registered steps: the samples come straight
-        # from the TX FIFO, and its block RAM, the compare and the counter below in one cycle
-        # missed the rfic clock of the USB3 builds (WNS -0.58 ns).
-        chunks     = [self.tx_data[i:i + 16] for i in range(0, data_width, 16)]
+        # Non-zero samples (rfic), in two registered steps: the samples come straight from the TX
+        # FIFO, and its block RAM, the compare and the counter below in one cycle missed the rfic
+        # clock of the USB3 builds (WNS -0.58 ns).
+        chunks     = [d[i:i + 16] for d in [self.tx_data, self.tx_data_out]
+                                  for i in range(0, data_width, 16)]
         tx_chunks  = Signal(len(chunks))
         tx_nonzero = Signal()
         self.sync.rfic += [
@@ -435,8 +438,12 @@ class AD9361RFIC(LiteXModule):
             tx_stages.append(tx_scatter)
         tx_stages.append(gpio_tx_unpacker)
         self.tx_pipeline = stream.Pipeline(*tx_stages)
+        # Word from the TX FIFO for the PHY (the TX sample delay of add_txnrx_auto() feeds the
+        # PHY every word slot, with zeros when there is none).
+        self.tx_phy_valid = Signal()
         self.comb += [
-            self.phy.sink.valid.eq(gpio_tx_unpacker.source.valid & tx_rfic_fifo_started),
+            self.tx_phy_valid.eq(gpio_tx_unpacker.source.valid & tx_rfic_fifo_started),
+            self.phy.sink.valid.eq(self.tx_phy_valid),
             gpio_tx_unpacker.source.ready.eq(self.phy.sink.ready & tx_rfic_fifo_started),
             self.phy.sink.ia.eq(gpio_tx_unpacker.source.data[0*16:1*16]),
             self.phy.sink.qa.eq(gpio_tx_unpacker.source.data[1*16:2*16]),
@@ -654,7 +661,7 @@ class AD9361RFIC(LiteXModule):
         self.comb += [
             counters.rx_valid.eq(self.phy.source.valid),
             counters.rx_ready.eq(self.phy.source.ready),
-            counters.tx_valid.eq(self.phy.sink.valid),
+            counters.tx_valid.eq(self.tx_phy_valid),
             counters.tx_ready.eq(self.phy.sink.ready),
             self._rx_overflow_events.status.eq(counters.rx_overflow_events),
             self._rx_overflow_words.status.eq(counters.rx_overflow_words),
@@ -685,24 +692,31 @@ class AD9361RFIC(LiteXModule):
             txnrx_auto.hold_cycles.eq(self._txnrx_hold.storage),
         ]
         # Lead without a timestamp (continuous streams): in auto mode the samples go to the PHY
-        # through a delay of delay_samples samples (rfic domain, LUTRAM ring advanced on each PHY
-        # handshake) and the activity is detected before it, so TX turns on delay_samples sample
-        # periods before the first non-zero sample airs (256 samples: 22 us at 11.52 MSPS). The
-        # delay adds to the TX latency in auto mode only (compensated by the gate offset).
+        # through a delay of delay_samples PHY words and the activity is detected before it, so
+        # TX turns on before the first non-zero sample airs (a PHY word is one sample period in
+        # 2R2T, two in 1R1T: 256 words are 22 us at 11.52 MSPS in 2R2T). The delay (rfic domain,
+        # LUTRAM ring) advances on each word slot of the PHY, with a zero word when the TX FIFO
+        # has none: a pause of the stream (between timed bursts) neither holds the end of a burst
+        # in the delay nor airs it at the start of the next one. The delay adds to the TX latency
+        # in auto mode only: the software adds it to the gate offset (tx_offset).
         self.tx_delay = tx_delay = ClockDomainsRenamer("rfic")(AD9361TXSampleDelay(delay_samples))
-        tx_handshake = Signal()
-        tx_in        = Signal(48)
-        auto_rfic    = Signal()
+        tx_slot   = Signal()
+        tx_in     = Signal(48)
+        auto_rfic = Signal()
         self.specials += MultiReg(self._txnrx_control.fields.auto, auto_rfic, odomain="rfic")
         self.comb += [
-            tx_handshake.eq(self.phy.sink.valid & self.phy.sink.ready),
-            tx_in.eq(Cat(self.gpio_tx_unpacker.source.data[0*16:0*16+12], self.gpio_tx_unpacker.source.data[1*16:1*16+12],
-                         self.gpio_tx_unpacker.source.data[2*16:2*16+12], self.gpio_tx_unpacker.source.data[3*16:3*16+12])),
-            tx_delay.advance.eq(tx_handshake & auto_rfic),
+            tx_slot.eq(self.phy.sink.ready),
+            If(self.tx_phy_valid,
+                tx_in.eq(Cat(self.gpio_tx_unpacker.source.data[0*16:0*16+12], self.gpio_tx_unpacker.source.data[1*16:1*16+12],
+                             self.gpio_tx_unpacker.source.data[2*16:2*16+12], self.gpio_tx_unpacker.source.data[3*16:3*16+12])),
+            ),
+            tx_delay.advance.eq(tx_slot & auto_rfic),
             tx_delay.i.eq(tx_in),
-            txnrx_auto.tx_valid.eq(tx_handshake),
+            txnrx_auto.tx_valid.eq(tx_slot),
             txnrx_auto.tx_data.eq(tx_in),
+            txnrx_auto.tx_data_out.eq(Mux(auto_rfic, tx_delay.o, 0)),
             If(auto_rfic,
+                self.phy.sink.valid.eq(1),
                 self.phy.sink.ia.eq(tx_delay.o[0:12]),
                 self.phy.sink.qa.eq(tx_delay.o[12:24]),
                 self.phy.sink.ib.eq(tx_delay.o[24:36]),

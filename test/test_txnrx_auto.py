@@ -14,7 +14,8 @@ from litex_m2sdr.gateware.ad9361.core import AD9361TXNRXAuto
 # AD9361 TXNRX Auto Tests --------------------------------------------------------------------------
 
 def _run(events, cycles=400, hold=20, activity_cycles=8):
-    """events: {cycle: (lead, valid, data)} applied from that cycle on. Returns txnrx per cycle."""
+    """events: {cycle: (lead, valid, data[, data_out])} applied from that cycle on. Returns txnrx
+    per cycle."""
     dut = AD9361TXNRXAuto(activity_cycles=activity_cycles)
     trace = []
 
@@ -22,10 +23,11 @@ def _run(events, cycles=400, hold=20, activity_cycles=8):
         yield dut.hold_cycles.eq(hold)
         for cycle in range(cycles):
             if cycle in events:
-                lead, valid, data = events[cycle]
+                lead, valid, data, *data_out = events[cycle]
                 yield dut.lead.eq(lead)
                 yield dut.tx_valid.eq(valid)
                 yield dut.tx_data.eq(data)
+                yield dut.tx_data_out.eq(data_out[0] if data_out else 0)
             trace.append((yield dut.txnrx))
             yield
 
@@ -69,6 +71,18 @@ def test_txnrx_auto_short_zero_run_inside_burst_stays_on():
         200: (0, 0, 0),
     })
     assert all(trace[58:200])          # On after the compare (2 stages), counter and sync stages.
+
+
+def test_txnrx_auto_stays_on_until_delayed_samples_are_out():
+    """TX stays on while the end of a burst leaves the sample delay, then for hold_cycles."""
+    trace = _run({
+        50:  (0, 1, 0x1, 0),    # Burst enters the delay.
+        100: (0, 1, 0,   0x1),  # Burst over at the input, its end still leaving the delay.
+        250: (0, 1, 0,   0),    # Out.
+    })
+    assert all(trace[58:250])
+    off = trace.index(0, 250)
+    assert 250 + 20 <= off <= 250 + 20 + 8 + 8, off # hold + activity stretch + sync stages.
 
 
 def test_tx_sample_delay():
