@@ -220,6 +220,13 @@ stamps the next buffer: the stream stays within 0.5 ms of its time, 0.1 ms with
 `tx_strict_timing=1`. A buffer without a time follows the last timed one. The buffers of the driver are the frames of the FPGA
 on this link, 1022 samples in 2T2R and SC16.
 
+Over USB3 the transfers have flow control: the TX queue is the ring of the driver and the FIFOs
+of the gateware, about 20 ms at 5 MSPS in 2T2R. A host that stops writing for longer than that
+lets the ring run dry, and USB3 reports no underflow: the driver finds the ring empty at the next
+write and stamps the next buffer with its time, as after an underflow over PCIe. The samples
+whose time has passed are dropped, and the stream goes on at its times. The drift check of PCIe
+runs too, with the board time taken from the RX stream when one runs.
+
 In the software mode, a write that is later than the margin `tx_late_margin_ns` returns
 `SOAPY_SDR_TIME_ERROR`. Two more arguments tune this mode: `tx_lead_buffers` schedules the
 timeline ahead of the board time, and `tx_latency_ns` trims the latency of the pipeline.

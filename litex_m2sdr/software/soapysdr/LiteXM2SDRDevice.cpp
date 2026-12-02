@@ -2609,6 +2609,9 @@ void SoapyLiteXM2SDR::setHardwareTime(const long long timeNs, const std::string 
 
     if (rc != 0)
         throw std::runtime_error("m2sdr_set_time() failed: " + std::string(m2sdr_strerror(rc)));
+    /* The board times kept for the timed-TX checks no longer hold. */
+    _tx_stream.board_read_host = {};
+    _rx_stream.board_off_host_ns.store(0, std::memory_order_relaxed);
 
     SoapySDR::logf(SOAPY_SDR_DEBUG, "Hardware time set to (ns): %lld", timeNs);
 }

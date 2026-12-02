@@ -529,6 +529,14 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
         long long start_time_ns = 0;
         /* End time of the last samples returned by readStream() (0: none yet). */
         std::atomic<long long> last_end_ns{0};
+        /* USB3: board time against the host clock, from the RX samples (see rxTrackBoardOffset()):
+         * the largest end time minus host time of the windows in progress and last, and the host
+         * time of the last update (0: none). */
+        long long board_off_cur  = 0;
+        long long board_off_prev = 0;
+        long long board_off_window_ns = 0;
+        std::atomic<long long> board_off_ns{0};
+        std::atomic<long long> board_off_host_ns{0};
         long long time0_ns = 0;
         int64_t time0_count = 0;
         long long remainderTimeNs = 0;
@@ -602,6 +610,12 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
         unsigned hw_check_count = 0;
         /* Ethernet: time of the next check (each one reads a register over the link). */
         std::chrono::steady_clock::time_point hw_eth_check_next;
+        /* USB3: host time of the last write, to find the TX ring run dry (see writeStream()). */
+        std::chrono::steady_clock::time_point hw_last_write;
+        /* Last read of the board clock for the TX checks (see txBoardTimeNs()): board time and
+         * host time at the middle of the read (host 0: none). */
+        long long board_read_ns = 0;
+        std::chrono::steady_clock::time_point board_read_host;
         /* First estimate of a burst (just after its stamp, so on time): reference for the
          * next checks, which then only see the drift (the estimate has a fixed bias). */
         bool hw_check_ref_valid = false;
@@ -682,7 +696,9 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
         size_t userOffset,
         bool holdLast,
         const long timeoutUs);
-    long long txCheckNowNs();
+    long long txCheckNowNs(bool *rx_lag = nullptr);
+    long long txBoardTimeNs();
+    void rxTrackBoardOffset(long long end_ns);
     long long txReaderLiveCount(long long irq_count);
     long long txCheckMinBurstSamples() const;
     bool txEthCheckEstimate(long long &estimate_ns, bool &exact);
