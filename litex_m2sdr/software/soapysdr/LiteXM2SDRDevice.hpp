@@ -421,6 +421,7 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
     long long _tx_gating_lead_ns = 20000;
     long long _tx_gating_hold_ns = 10000;
     void setTxGating(bool enable);
+    void applyTxGateOffset(double rate);
     /* PLLB feedback block last written to the SI5351, so runtime retrims
      * only touch the registers that changed. */
     struct m2sdr_si5351_pllb_state _si5351_pllb = {};
@@ -459,7 +460,8 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
      * when the TX header module is present (_tx_dma_header_supported), so the gate CSR is
      * never poked on a bitstream without it. */
     long long _tx_offset_ns = -1;
-    /* Gate offset applied, and the part of it that is the pipeline latency (auto value). */
+    /* Gate offset applied, and the part of it that is the pipeline latency (auto value), with the
+     * TX gating delay while gating is on. */
     long long _tx_gate_offset_applied_ns = 0;
     long long _tx_gate_pipeline_ns = 0;
 
