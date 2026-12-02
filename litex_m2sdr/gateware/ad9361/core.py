@@ -205,13 +205,24 @@ class AD9361TXNRXAuto(LiteXModule):
 
         # # #
 
-        # Non-zero samples at the PHY (rfic), stretched over activity_cycles rfic cycles so the
-        # level crosses to sys (MultiReg) whatever the sample rate.
+        # Non-zero samples at the PHY (rfic), in two registered steps: the samples come straight
+        # from the TX FIFO, and its block RAM, the compare and the counter below in one cycle
+        # missed the rfic clock of the USB3 builds (WNS -0.58 ns).
+        chunks     = [self.tx_data[i:i + 16] for i in range(0, data_width, 16)]
+        tx_chunks  = Signal(len(chunks))
+        tx_nonzero = Signal()
+        self.sync.rfic += [
+            tx_chunks.eq(Cat(*[self.tx_valid & (chunk != 0) for chunk in chunks])),
+            tx_nonzero.eq(tx_chunks != 0),
+        ]
+
+        # Stretched over activity_cycles rfic cycles so the level crosses to sys (MultiReg)
+        # whatever the sample rate.
         active_rfic  = Signal()
         active_count = Signal(max=activity_cycles + 1)
         self.sync.rfic += [
             active_rfic.eq(active_count != 0),
-            If(self.tx_valid & (self.tx_data != 0),
+            If(tx_nonzero,
                 active_count.eq(activity_cycles)
             ).Elif(active_count != 0,
                 active_count.eq(active_count - 1)
