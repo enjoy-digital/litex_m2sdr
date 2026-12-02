@@ -88,6 +88,7 @@ class HeaderInserterExtractor(LiteXModule):
         # release latency is a fixed constant, absorbed by the tx_offset calibration.
         gate_now = Signal(64)
         self.sync += gate_now.eq(self.time + self.tx_offset)
+        self.gate_now = gate_now
 
         # Inserted stamp: timestamp input (the live FPGA time) referred back to the antenna
         # plane. Registered on the sys clock for the same timing reason as gate_now; the one

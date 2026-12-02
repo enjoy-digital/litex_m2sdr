@@ -466,6 +466,7 @@ register map.
 | `--with-si5351-i2c-probe`  | I2C pins, master streams, sequencer                  | `sys`         | 4096  |
 | `--with-eth-phy-rx-probe`  | Two raw 10-bit RX symbols of the Ethernet PHY        | `eth_rx_half` | 4096  |
 | `--with-eth-tx-probe`      | Stream entering the Ethernet TX streamer             | `sys`         | 1024  |
+| `--with-eth-tx-gate-probe` | Timed-TX gate, TX and RFIC FIFO levels, loss counters, RFIC TX underflow | `sys` | 8192 |
 | `--with-ad9361-spi-probe`  | SPI pins of the AD9361                               | `sys`         | 4096  |
 | `--with-ad9361-data-probe` | PHY TX and RX samples, PRBS synchronisation          | `rfic`        | 4096  |
 
