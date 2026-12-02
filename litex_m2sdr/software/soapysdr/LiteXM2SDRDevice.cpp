@@ -874,6 +874,8 @@ SoapyLiteXM2SDR::SoapyLiteXM2SDR(const SoapySDR::Kwargs &args)
                 _tx_gate_link_supported = isLitePCIe() ||
                     (isLiteUSB() && (caps.features & M2SDR_FEATURE_USB3_TX_HEADER) != 0) ||
                     (isLiteEth() && (caps.features & M2SDR_FEATURE_ETH_TX_HEADER) != 0);
+                _tx_eth_fifo_level_supported = isLiteEth() &&
+                    (caps.features & M2SDR_FEATURE_ETH_TX_STATUS) != 0;
                 _rfic_oversampling = (caps.features & M2SDR_FEATURE_RFIC_OVERSAMPLING) != 0;
                 _tx_gating_supported = (caps.features & M2SDR_FEATURE_TXNRX_AUTO) != 0;
             }

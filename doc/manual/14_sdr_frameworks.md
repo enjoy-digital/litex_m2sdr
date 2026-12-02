@@ -211,9 +211,13 @@ Over Ethernet the gate holds a buffer in the TX FIFO of the gateware, and UDP ha
 control: a buffer sent too early would overflow the FIFO. With `tx_pacing=rate` the driver sends
 a buffer a lead before its transmit time at the earliest, half of the FIFO at the stream rate
 and 5 ms at most. The application may write further ahead; the write then waits. The FIFO
-then holds this lead only: a host that stops writing for longer, under load for example, lets it
-empty, and the buffers that arrive after their time are dropped. A buffer without a time follows
-the last timed one. The buffers of the driver are the frames of the FPGA
+then holds this lead only. In a stream, only the first buffer of a burst carries a time and the
+gate lets the next ones through: a host that stops writing for longer than the lead, under load
+for example, lets the FIFO empty, the RFIC sends zeros meanwhile, and the samples behind them
+would go out late by the stop. On a bitstream with `eth_tx_status`, the driver reads the level of
+the FIFO every 20 ms and, as over PCIe, drops samples until the stream is back on time, then
+stamps the next buffer: the stream stays within 0.5 ms of its time, 0.1 ms with
+`tx_strict_timing=1`. A buffer without a time follows the last timed one. The buffers of the driver are the frames of the FPGA
 on this link, 1022 samples in 2T2R and SC16.
 
 In the software mode, a write that is later than the margin `tx_late_margin_ns` returns

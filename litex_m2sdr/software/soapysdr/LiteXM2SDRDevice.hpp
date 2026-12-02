@@ -446,6 +446,9 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
     /* The host link carries the TX header to the gate: PCIe, or USB3 with a gateware that
      * marks its TX frames (M2SDR_FEATURE_USB3_TX_HEADER). */
     bool _tx_gate_link_supported = false;
+    /* Ethernet: the level of the TX FIFO of the gateware can be read (M2SDR_FEATURE_ETH_TX_STATUS),
+     * for the timed-TX check (see txEthCheckEstimate()). */
+    bool _tx_eth_fifo_level_supported = false;
     /* RFIC oversampling image (2T2R above 61.44 MSPS); a standard image runs these rates in
      * 1T1R only. */
     bool _rfic_oversampling = false;
@@ -597,6 +600,8 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
          * and the samples written since (SoapyUHD stamps only the first write of a burst). */
         bool hw_next_valid = false;
         unsigned hw_check_count = 0;
+        /* Ethernet: time of the next check (each one reads a register over the link). */
+        std::chrono::steady_clock::time_point hw_eth_check_next;
         /* First estimate of a burst (just after its stamp, so on time): reference for the
          * next checks, which then only see the drift (the estimate has a fixed bias). */
         bool hw_check_ref_valid = false;
@@ -680,6 +685,7 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
     long long txCheckNowNs();
     long long txReaderLiveCount(long long irq_count);
     long long txCheckMinBurstSamples() const;
+    bool txEthCheckEstimate(long long &estimate_ns, bool &exact);
     long long rxSampleGridTimeNs(long long hw_time_ns, size_t samples);
     void markTxRemainderTime(const long long payloadTimeNs);
     void setBandwidthUnlocked(
