@@ -434,6 +434,22 @@ int liteusb_stream_drain(struct liteusb_stream *s, int timeout_ms)
     }
 }
 
+/* TX: buffers submitted and not sent yet. The transfers completed are collected first (without
+ * waiting): the write calls only collect them when a slot is needed. */
+size_t liteusb_stream_tx_pending(struct liteusb_stream *s)
+{
+    struct timeval tv = {0, 0};
+    size_t pending = 0;
+
+    if (!s || s->is_rx || !s->started)
+        return 0;
+    libusb_handle_events_timeout_completed(s->conn->ctx, &tv, NULL);
+    for (size_t i = 0; i < s->slot_count; i++)
+        if (s->slots[i].state == SLOT_SUBMITTED)
+            pending += s->slots[i].bufs;
+    return pending;
+}
+
 /* Info */
 /*------*/
 

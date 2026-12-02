@@ -864,6 +864,13 @@ static int m2sdr_liteusb_stream_stats(struct m2sdr_dev *dev,
         stats->rx_buffers     = usb.buffers;
         stats->rx_recv_errors = usb.errors;
     } else {
+        /* TX ring: the buffers sent, and the buffers submitted not sent yet (the host part of the
+         * TX queue, for the timed-TX checks of the SoapySDR driver). */
+        const size_t pending = liteusb_stream_tx_pending(s);
+        liteusb_stream_get_stats(s, &usb); /* with the transfers just collected */
+        stats->hw_count       = (int64_t)usb.buffers;
+        stats->sw_count       = (int64_t)(usb.buffers + pending);
+        stats->ring_level     = pending;
         stats->tx_buffers     = usb.buffers;
         stats->tx_send_errors = usb.errors;
     }
