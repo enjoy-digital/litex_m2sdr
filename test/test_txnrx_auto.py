@@ -68,7 +68,7 @@ def test_txnrx_auto_short_zero_run_inside_burst_stays_on():
         110: (0, 1, 0x1),
         200: (0, 0, 0),
     })
-    assert all(trace[56:200])
+    assert all(trace[58:200])          # On after the compare (2 stages), counter and sync stages.
 
 
 def test_tx_sample_delay():
