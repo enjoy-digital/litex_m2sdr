@@ -825,7 +825,7 @@ SoapyLiteXM2SDR::SoapyLiteXM2SDR(const SoapySDR::Kwargs &args)
 
 
     /* Configure PCIe Synchronizer and DMA Headers. */
-    if (usesLibm2sdrStream()) {
+    if (usesStreamHeaders()) {
         SoapySDR::log(SOAPY_SDR_INFO, "Configuring DMA headers");
     /* Enable Synchronizer (PCIe). */
         if (isLitePCIe()) {
@@ -872,7 +872,10 @@ SoapyLiteXM2SDR::SoapyLiteXM2SDR(const SoapySDR::Kwargs &args)
                 _tx_dma_header_supported =
                     (caps.features & M2SDR_FEATURE_TIMED_TX) != 0;
                 _tx_gate_link_supported = isLitePCIe() ||
-                    (isLiteUSB() && (caps.features & M2SDR_FEATURE_USB3_TX_HEADER) != 0);
+                    (isLiteUSB() && (caps.features & M2SDR_FEATURE_USB3_TX_HEADER) != 0) ||
+                    (isLiteEth() && (caps.features & M2SDR_FEATURE_ETH_TX_HEADER) != 0);
+                _tx_eth_fifo_level_supported = isLiteEth() &&
+                    (caps.features & M2SDR_FEATURE_ETH_TX_STATUS) != 0;
                 _rfic_oversampling = (caps.features & M2SDR_FEATURE_RFIC_OVERSAMPLING) != 0;
                 _tx_gating_supported = (caps.features & M2SDR_FEATURE_TXNRX_AUTO) != 0;
             }
@@ -2606,6 +2609,9 @@ void SoapyLiteXM2SDR::setHardwareTime(const long long timeNs, const std::string 
 
     if (rc != 0)
         throw std::runtime_error("m2sdr_set_time() failed: " + std::string(m2sdr_strerror(rc)));
+    /* The board times kept for the timed-TX checks no longer hold. */
+    _tx_stream.board_read_host = {};
+    _rx_stream.board_off_host_ns.store(0, std::memory_order_relaxed);
 
     SoapySDR::logf(SOAPY_SDR_DEBUG, "Hardware time set to (ns): %lld", timeNs);
 }

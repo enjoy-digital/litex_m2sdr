@@ -119,6 +119,8 @@ uint8_t *liteusb_stream_next_write_buffer(struct liteusb_stream *s, int timeout_
 int liteusb_stream_write_submit(struct liteusb_stream *s);
 int liteusb_stream_flush(struct liteusb_stream *s);
 int liteusb_stream_drain(struct liteusb_stream *s, int timeout_ms);
+/* TX: buffers submitted and not sent yet (the completed transfers collected first). */
+size_t liteusb_stream_tx_pending(struct liteusb_stream *s);
 
 size_t liteusb_stream_buffer_size(struct liteusb_stream *s);
 size_t liteusb_stream_buffer_count(struct liteusb_stream *s);
