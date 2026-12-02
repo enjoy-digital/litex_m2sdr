@@ -246,27 +246,50 @@ class AD9361RXBitMode64b(LiteXModule):
             for i in range(4)
         ]
         beat_max = _max4(self, sample_abs)
-        next_max_abs = Signal(13)
-        self.comb += next_max_abs.eq(Mux(bfp8_max_abs > beat_max, bfp8_max_abs, beat_max))
+
+        # Running max of the block, one cycle behind the beats: the max of a beat is registered
+        # first. The abs/max4 cone off the RX CDC output and the running max in one cycle missed
+        # the 125MHz sys_clk (WNS -0.11 ns on a USB3 build).
+        bfp8_beat       = Signal()
+        bfp8_beat_r     = Signal()
+        bfp8_beat_max_r = Signal(13)
+        bfp8_max_clear  = Signal()
+        self.sync += [
+            bfp8_beat_r.eq(bfp8_beat),
+            bfp8_beat_max_r.eq(beat_max),
+            If(bfp8_max_clear,
+                bfp8_max_abs.eq(0),
+            ).Elif(bfp8_beat_r,
+                bfp8_max_abs.eq(Mux(bfp8_max_abs > bfp8_beat_max_r, bfp8_max_abs, bfp8_beat_max_r)),
+            )
+        ]
 
         self.bfp8_fsm = bfp8_fsm = FSM(reset_state="BFP8_COLLECT")
         bfp8_fsm.act("BFP8_COLLECT",
             If(mode != _BFP8_MODE,
                 NextValue(bfp8_collect_count, 0),
-                NextValue(bfp8_max_abs, 0),
+                bfp8_max_clear.eq(1),
             ).Else(
                 sink.ready.eq(bfp8_fifo.sink.ready),
                 bfp8_fifo.sink.valid.eq(sink.valid),
                 bfp8_fifo.sink.data.eq(sink.data),
                 If(sink.valid & sink.ready,
-                    NextValue(bfp8_max_abs, next_max_abs),
+                    bfp8_beat.eq(1),
                     If(bfp8_collect_count == (bfp8_input_words - 1),
                         NextValue(bfp8_collect_count, 0),
-                        NextState("BFP8_EXP"),
+                        NextState("BFP8_MAX"),
                     ).Else(
                         NextValue(bfp8_collect_count, bfp8_collect_count + 1),
                     )
                 )
+            )
+        )
+        # The max of the last beat joins the running max.
+        bfp8_fsm.act("BFP8_MAX",
+            If(mode != _BFP8_MODE,
+                NextState("BFP8_COLLECT"),
+            ).Else(
+                NextState("BFP8_EXP"),
             )
         )
         # Derive the block exponent from the REGISTERED max in its own cycle.
@@ -279,7 +302,7 @@ class AD9361RXBitMode64b(LiteXModule):
                 NextState("BFP8_COLLECT"),
             ).Else(
                 NextValue(bfp8_exponent, _bfp8_exponent(bfp8_max_abs)),
-                NextValue(bfp8_max_abs, 0),
+                bfp8_max_clear.eq(1),
                 NextState("BFP8_HEADER"),
             )
         )
