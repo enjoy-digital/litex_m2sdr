@@ -175,6 +175,10 @@ static constexpr long long LITEETH_TX_LEAD_MAX_NS = 5000000;
 static constexpr std::chrono::milliseconds LITEETH_PACE_ANCHOR_MAX_AGE(500);
 /* Round trip above which a read of the board time is not used as a pacing anchor. */
 static constexpr std::chrono::microseconds LITEETH_PACE_ANCHOR_MAX_RTT(500);
+/* Timed-TX check (see writeStream()): period, and the level of the TX FIFO (in 64-bit words, two
+ * datagrams) from which the FIFO of the RFIC behind it is full. */
+static constexpr std::chrono::milliseconds LITEETH_TX_CHECK_PERIOD(20);
+static constexpr uint32_t LITEETH_TX_CHECK_MIN_WORDS = 256;
 static constexpr size_t VRT_SIGNAL_HEADER_BYTES = 20;
 static constexpr size_t VRT_RX_DATA_WORDS_DEFAULT = 256;
 static constexpr size_t VRT_RX_PAYLOAD_BYTES_DEFAULT = VRT_RX_DATA_WORDS_DEFAULT * sizeof(uint32_t);
@@ -2348,6 +2352,46 @@ long long SoapyLiteXM2SDR::txCheckMinBurstSamples() const
 /* TX FIFO of the gateware between the DMA reader and the RFIC (bytes). */
 #define M2SDR_TX_FIFO_BYTES 65536LL
 
+/* Ethernet: estimate of the timed-TX check, the time the next sample should air at minus the time
+ * it airs at (negative: late), as for PCIe. That sample airs after the TX FIFO of the Ethernet
+ * streamer, the FIFO of the RFIC behind it (64 KiB of 16-bit samples, after the 8-bit expansion)
+ * and the samples of the buffer not sent yet. The board time comes from the pacing anchor, at the
+ * middle of the read of the level; a slow read is not used. The FIFO of the RFIC is full only
+ * while the TX FIFO holds data: with less (exact = false), the estimate is a bound, early or on
+ * time, never late. */
+bool SoapyLiteXM2SDR::txEthCheckEstimate(long long &estimate_ns, bool &exact)
+{
+#if USE_LITEETH && defined(CSR_ETH_TX_STATUS_FIFO_LEVEL_ADDR)
+    if (!_tx_eth_fifo_level_supported || !_tx_stream.pace_board_valid || _nChannels == 0)
+        return false;
+    uint32_t words = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (m2sdr_reg_read(_dev, CSR_ETH_TX_STATUS_FIFO_LEVEL_ADDR, &words) != 0)
+        return false;
+    const auto t1 = std::chrono::steady_clock::now();
+    /* A level above the depth is the answer to another read. */
+    if ((t1 - t0) > LITEETH_PACE_ANCHOR_MAX_RTT || words > LITEETH_TX_FIFO_BYTES / 8)
+        return false;
+    const long long board_ns = _tx_stream.pace_board_anchor_ns +
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            t0 + (t1 - t0) / 2 - _tx_stream.pace_host_anchor).count();
+    const long long now_ns = board_ns - _rx_stream.grid_offset_ns.load(std::memory_order_relaxed);
+    const long long nch = static_cast<long long>(_nChannels);
+    const long long queued = static_cast<long long>(words) * 8 / (nch * _bytesPerComplex) +
+        M2SDR_TX_FIFO_BYTES / (nch * 4) + static_cast<long long>(_tx_stream.remainderOffset);
+    const long long air_next_ns = now_ns + samples_to_ns(_tx_stream.samplerate, queued);
+    const long long intended_ns = _tx_stream.hw_next_ns -
+        (_tx_gate_offset_applied_ns - _tx_gate_pipeline_ns);
+    estimate_ns = intended_ns - air_next_ns;
+    exact = words >= LITEETH_TX_CHECK_MIN_WORDS;
+    return true;
+#else
+    (void)estimate_ns;
+    (void)exact;
+    return false;
+#endif
+}
+
 /* Write to the TX stream. */
 int SoapyLiteXM2SDR::writeStream(
     SoapySDR::Stream *stream,
@@ -2410,11 +2454,32 @@ int SoapyLiteXM2SDR::writeStream(
      * is back on time. Without this, after an underflow the samples went out late by the
      * duration of the gap, for the rest of the stream. */
     if (_tx_stream.timed_tx_hardware && _tx_stream.samplerate > 0.0 && returnedElems > 0) {
-        if (has_time) {
+        /* Ethernet: the check also takes the timed writes that continue the burst. Only the first
+         * buffer of a burst is stamped, the gate lets the others through as they come, and a host
+         * stall longer than the pacing lead empties the TX FIFO: the RFIC airs zeros, and the
+         * samples behind them air late by the stall, for the rest of the burst (measured under CPU
+         * load at 5 MSPS: three stalls, the stream 1.15 ms late, nothing reported). At most one
+         * check per LITEETH_TX_CHECK_PERIOD, each one a register read over the link. */
+        bool eth_check = false;
+#if USE_LITEETH
+        if (isLiteEth() && _tx_stream.hw_next_valid && _tx_stream.hw_burst_valid &&
+            _tx_stream.hw_burst_samples > txCheckMinBurstSamples()) {
+            const long long tolerance_ns = samples_to_ns(_tx_stream.samplerate, 2);
+            const bool continues = !has_time ||
+                std::llabs(timeNs - _tx_stream.hw_next_ns) <= tolerance_ns;
+            const auto check_now = std::chrono::steady_clock::now();
+            if (continues && check_now >= _tx_stream.hw_eth_check_next) {
+                eth_check = true;
+                _tx_stream.hw_eth_check_next = check_now + LITEETH_TX_CHECK_PERIOD;
+            }
+        }
+#endif
+        if (has_time && !eth_check) {
             _tx_stream.hw_next_valid = true;
-        } else if (_tx_stream.hw_next_valid && _tx_stream.hw_burst_valid && usesLibm2sdrStream() &&
-                   _tx_stream.hw_burst_samples > txCheckMinBurstSamples() &&
-                   (++_tx_stream.hw_check_count % 16) == 0) {
+        } else if (eth_check ||
+                   (!has_time && _tx_stream.hw_next_valid && _tx_stream.hw_burst_valid && usesLibm2sdrStream() &&
+                    _tx_stream.hw_burst_samples > txCheckMinBurstSamples() &&
+                    (++_tx_stream.hw_check_count % 16) == 0)) {
             /* Only for a burst that has been streaming for a while (see txCheckMinBurstSamples()): in
              * a short burst (a terminal) the gate holds the first buffer and the queue does not
              * drain at the sample rate, so the estimate below would not hold.
@@ -2424,39 +2489,53 @@ int SoapyLiteXM2SDR::writeStream(
              * (e.g. the stream fell behind while the application waited for its first RX
              * samples): drop samples here until it is back on time. Early: stamp the next buffer
              * again, the gate then holds it. */
-            struct m2sdr_stream_stats st;
-            const long long now_ns = txCheckNowNs();
-            if (now_ns != 0 && m2sdr_get_stream_stats(_dev, M2SDR_TX, &st) == M2SDR_ERR_OK) {
-                const long long mtu = static_cast<long long>(this->getStreamMTU(stream));
-                const long long pending = std::max<long long>(0, st.sw_count - txReaderLiveCount(st.hw_count));
-                const long long fifo_samples = M2SDR_TX_FIFO_BYTES /
-                    static_cast<long long>(_nChannels * _bytesPerComplex);
-                const long long queued_ns = samples_to_ns(_tx_stream.samplerate,
-                    pending * mtu + (pending > 0 ? fifo_samples : 0) +
-                    static_cast<long long>(_tx_stream.remainderOffset));
-                const long long air_next_ns = now_ns + queued_ns;
-                const long long intended_ns = _tx_stream.hw_next_ns -
-                    (_tx_gate_offset_applied_ns - _tx_gate_pipeline_ns);
+            long long estimate_ns = 0;
+            bool have_estimate = false;
+            bool exact = true;       /* the estimate, not a bound of it */
+            bool queue_known = true; /* the estimate counts the whole queue */
+            if (eth_check) {
+                have_estimate = txEthCheckEstimate(estimate_ns, exact);
+            } else {
+                struct m2sdr_stream_stats st;
+                const long long now_ns = txCheckNowNs();
+                if (now_ns != 0 && m2sdr_get_stream_stats(_dev, M2SDR_TX, &st) == M2SDR_ERR_OK) {
+                    const long long mtu = static_cast<long long>(this->getStreamMTU(stream));
+                    const long long pending = std::max<long long>(0, st.sw_count - txReaderLiveCount(st.hw_count));
+                    const long long fifo_samples = M2SDR_TX_FIFO_BYTES /
+                        static_cast<long long>(_nChannels * _bytesPerComplex);
+                    const long long queued_ns = samples_to_ns(_tx_stream.samplerate,
+                        pending * mtu + (pending > 0 ? fifo_samples : 0) +
+                        static_cast<long long>(_tx_stream.remainderOffset));
+                    const long long air_next_ns = now_ns + queued_ns;
+                    const long long intended_ns = _tx_stream.hw_next_ns -
+                        (_tx_gate_offset_applied_ns - _tx_gate_pipeline_ns);
+                    estimate_ns = intended_ns - air_next_ns;
+                    queue_known = pending > 0;
+                    have_estimate = true;
+                }
+            }
+            if (have_estimate) {
                 /* Late: drop as soon as it is past the error of the estimate (RX clock jitter, one
                  * buffer of reader count). Early: stamp again only well beyond it, since a stamp
                  * that is actually late would make the gate drop the buffer. */
                 const long long late_tolerance_ns  = 500000;
                 const long long early_tolerance_ns = 500000;
-                const long long estimate_ns = intended_ns - air_next_ns;
+                /* The Ethernet estimate reads the board and the TX FIFO directly: no bias to measure. */
+                const bool with_ref = !eth_check;
                 /* The on-time reference is the bias of the estimate. It is measured only when the stream is
                  * known to be exactly on time: after a stamp that the gate held, i.e. an early one. A stream that
                  * started late (its first stamped buffer reached the gate after its time and was dropped, the
                  * samples behind it airing late) would otherwise make its lateness the reference for good. So,
                  * after an activation: drop samples until the stream is clearly early, stamp the next buffer
                  * (held by the gate to its exact time), and take the reference at the next check. */
-                if (!_tx_stream.hw_check_ref_valid && !_tx_stream.strict_timing) {
+                if (with_ref && !_tx_stream.hw_check_ref_valid && !_tx_stream.strict_timing) {
                     /* Reference from the first check (the stream assumed on time). */
                     const long long plausible_bias_ns = 2000000;
                     if (estimate_ns > -plausible_bias_ns && estimate_ns < plausible_bias_ns) {
                         _tx_stream.hw_check_ref_valid = true;
                         _tx_stream.hw_check_ref_ns    = estimate_ns;
                     }
-                } else if (!_tx_stream.hw_check_ref_valid) {
+                } else if (with_ref && !_tx_stream.hw_check_ref_valid) {
                     const long long calib_early_ns = 300000;
                     if (_tx_stream.hw_ref_pending) {
                         /* The bias is negative (the estimate counts the queue as airing at once) and small;
@@ -2504,7 +2583,7 @@ int SoapyLiteXM2SDR::writeStream(
                 }
                 /* Without a reference yet (far off, e.g. at start-up), the estimate itself. */
                 const long long drift_ns = estimate_ns -
-                    (_tx_stream.hw_check_ref_valid ? _tx_stream.hw_check_ref_ns : 0);
+                    (with_ref && _tx_stream.hw_check_ref_valid ? _tx_stream.hw_check_ref_ns : 0);
                 /* Once late, catch up past on time, to slightly early: the next buffer is then
                  * stamped and the gate holds it to its exact time. Stopping as soon as the drift is
                  * within the tolerance would leave the stream up to late_tolerance_ns late for the
@@ -2521,15 +2600,17 @@ int SoapyLiteXM2SDR::writeStream(
                  * corrected too: late by a catch-up, early by a stamp (the gate holds it). */
                 const long long strict_tolerance_ns = 100000;
                 const int strict_checks = 4;
-                bool late  = drift_ns < -late_tolerance_ns;
+                /* A bound (Ethernet, little in the FIFO) never reads late. */
+                bool late  = exact && drift_ns < -late_tolerance_ns;
                 bool early = drift_ns > early_tolerance_ns;
-                if (_tx_stream.strict_timing && !_tx_stream.hw_catchup && _tx_stream.hw_check_ref_valid) {
-                    _tx_stream.hw_late_checks  = (drift_ns < -strict_tolerance_ns) ? _tx_stream.hw_late_checks + 1 : 0;
+                if (_tx_stream.strict_timing && !_tx_stream.hw_catchup &&
+                    (!with_ref || _tx_stream.hw_check_ref_valid)) {
+                    _tx_stream.hw_late_checks  = (exact && drift_ns < -strict_tolerance_ns) ? _tx_stream.hw_late_checks + 1 : 0;
                     _tx_stream.hw_early_checks = (drift_ns >  strict_tolerance_ns) ? _tx_stream.hw_early_checks + 1 : 0;
                     late  = late  || _tx_stream.hw_late_checks  >= strict_checks;
                     early = early || _tx_stream.hw_early_checks >= strict_checks;
                 }
-                if (late || (_tx_stream.hw_catchup && drift_ns < catchup_early_ns)) {
+                if (late || (_tx_stream.hw_catchup && exact && drift_ns < catchup_early_ns)) {
                     _tx_stream.hw_late_checks = 0;
                     _tx_stream.hw_early_checks = 0;
                     _tx_stream.hw_catchup = true;
@@ -2539,6 +2620,7 @@ int SoapyLiteXM2SDR::writeStream(
                      * burst before each check, and a 15 ms catch-up would take about a second). */
                     _tx_stream.hw_burst_samples += static_cast<long long>(returnedElems);
                     _tx_stream.hw_check_count = 15; /* check again at the next write */
+                    _tx_stream.hw_eth_check_next = {};
                     _tx_stream.time_error = true;
                     _tx_stream.status_time_ns = _tx_stream.hw_next_ns;
                     return static_cast<int>(returnedElems);
@@ -2552,7 +2634,7 @@ int SoapyLiteXM2SDR::writeStream(
                 /* With an empty ring the estimate leaves the TX FIFO out and reads early by its size,
                  * whatever the stream does: a base station then stamped its stream again at every
                  * check, for as long as the ring stayed empty. No correction on that reading. */
-                if (early && (pending > 0 || _tx_stream.strict_timing)) {
+                if (early && (queue_known || _tx_stream.strict_timing)) {
                     _tx_stream.hw_early_checks = 0;
                     _tx_stream.hw_burst_valid = false;
                     _tx_stream.hw_restamp_on_time = true; /* early: the gate holds the stamp */

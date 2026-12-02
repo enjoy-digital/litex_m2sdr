@@ -236,9 +236,12 @@ buffers, a timed burst is received at its transmit time:
 | 12.5 MSPS | 32 | 297 ns | 0.7 sample period |
 
 A stream of 4 s with a time on every write, as an LTE stack sends it, was transmitted from its
-first sample to its last at 2, 5 and 10 MSPS on an idle host. On a loaded host (load average 6 to
-8), a few short gaps of 0.1 to 3 ms appear per run from 5 MSPS, with a time on every write or on
-the first one only. The FIFO holds the pacing lead only, 1.3 ms at 12.5 MSPS in 2T2R. Below 2.5 MSPS the FIR filters add a delay that the
+first sample to its last at 2, 5, 10 and 12.5 MSPS on an idle host, and at 5 and 10 MSPS with 8 of
+the 16 cores of the host busy, its last sample within 6 µs of its time. The FIFO holds the pacing
+lead only, 1.3 ms at 12.5 MSPS in 2T2R. With all 16 cores busy, the host stops for longer than
+that several times per run, each stop a gap in the signal. At 5 MSPS the end of the stream was
+then 0.6 to 1.5 ms late without the timing check of the driver, and 0.03 to 0.5 ms late with it
+(0.1 ms at most with `tx_strict_timing=1`, at the cost of more gaps). Below 2.5 MSPS the FIR filters add a delay that the
 TX offset of the driver does not include: 27 µs at 2 MSPS.
 
 ### Notes on the runs {#perf-eth-notes}
