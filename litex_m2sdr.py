@@ -14,6 +14,7 @@ import argparse
 import subprocess
 
 from migen import *
+from migen.genlib.cdc import MultiReg
 
 from litex.gen import *
 from litex.build.generic_platform import Subsignal, Pins
@@ -513,6 +514,9 @@ class BaseSoC(SoCMini):
             # Ethernet TX FIFO level and dropped datagrams, for the flow control of the host.
             eth_tx_status   = with_eth,
 
+            # Losses of the TX stream before the gate: header resyncs, Ethernet MAC receive errors.
+            tx_loss_counters = True,
+
             # Timed TX (the TXRXHeader timed-TX gate is unconditional in this gateware).
             timed_tx        = True,
 
@@ -888,6 +892,14 @@ class BaseSoC(SoCMini):
                 self.eth_tx_status.fifo_level.eq(self.eth_tx_streamer.fifo.level),
                 self.eth_tx_status.drops.eq(self.eth_tx_dropper.drops),
             ]
+            # Frames damaged on the link, discarded by the MAC before the UDP port (LiteEthMAC does
+            # not expose the counters of its core).
+            eth_mac_rx = self.ethcore_etherbone.mac.core.rx_datapath
+            if hasattr(eth_mac_rx, "crc_errors"):
+                self.comb += [
+                    self.eth_tx_status.mac_crc_errors.eq(eth_mac_rx.crc_errors.status),
+                    self.eth_tx_status.mac_preamble_errors.eq(eth_mac_rx.preamble_errors.status),
+                ]
 
             self.eth_tx_streamer_started = Signal()
             eth_tx_streamer_primed = Signal()
@@ -1839,6 +1851,80 @@ class BaseSoC(SoCMini):
             csr_csv      = "test/analyzer.csv"
         )
 
+    def add_eth_tx_gate_probe(self, depth=8192):
+        # Timed TX over Ethernet, from the TX FIFO to the RFIC: trigger on rfic_tx_underflow, with a
+        # subsampling to span several frames (32: 2.6 ms at 100 MHz). The counters (low bits) keep
+        # the events that a subsampled capture would miss.
+        assert hasattr(self, "eth_tx_streamer")
+        header = self.header.tx
+
+        # Air-time of the frame at the gate minus the time of the gate (ns, 32-bit; an untimed
+        # frame, timestamp 0, reads as minus the time).
+        gate_slack = Signal((32, True))
+        self.comb += gate_slack.eq(header.timestamp[:32] - header.gate_now[:32])
+
+        # Counters.
+        eth_datagrams     = Signal(8) # Datagrams into the TX FIFO.
+        gate_frames       = Signal(8) # Frames through the gate.
+        gate_late         = Signal(4) # Frames dropped late by the gate.
+        gate_resyncs      = Signal(4) # Resyncs of the gate.
+        eth_drops         = Signal(4) # Datagrams dropped, TX FIFO full.
+        rfic_tx_events    = Signal(4) # TX underflows of the RFIC.
+        rfic_tx_underflow = Signal()  # A TX underflow of the RFIC (pulse, trigger).
+        tx_events         = self.ad9361.stream_counters.tx_underflow_events
+        tx_events_d       = Signal(32)
+        self.sync += [
+            If(self.eth_tx_streamer.sink.valid & self.eth_tx_streamer.sink.ready & self.eth_tx_streamer.sink.last,
+                eth_datagrams.eq(eth_datagrams + 1)
+            ),
+            If(header.fsm.ongoing("GATE"),
+                gate_frames.eq(gate_frames + 1)
+            ),
+            tx_events_d.eq(tx_events),
+        ]
+        self.comb += [
+            gate_late.eq(header.underflow),
+            gate_resyncs.eq(header.resyncs),
+            eth_drops.eq(self.eth_tx_dropper.drops),
+            rfic_tx_events.eq(tx_events),
+            rfic_tx_underflow.eq(tx_events != tx_events_d),
+        ]
+
+        # Levels of the FIFOs: TX FIFO of the Ethernet streamer, and FIFO of the RFIC (rfic domain,
+        # resynchronized without a handshake: a level can tear, for debug only).
+        eth_fifo_level  = Signal(16)
+        rfic_fifo_level = Signal(16)
+        self.comb += eth_fifo_level.eq(self.eth_tx_streamer.fifo.level)
+        if hasattr(self.ad9361.tx_rfic_fifo, "level"):
+            rfic_fifo_level_rfic = Signal(16)
+            self.sync.rfic += rfic_fifo_level_rfic.eq(self.ad9361.tx_rfic_fifo.level)
+            self.specials += MultiReg(rfic_fifo_level_rfic, rfic_fifo_level)
+
+        analyzer_signals = [
+            rfic_tx_underflow,
+            rfic_tx_events,
+            header.fsm,
+            gate_slack,
+            gate_frames,
+            eth_datagrams,
+            gate_late,
+            gate_resyncs,
+            eth_drops,
+            eth_fifo_level,
+            rfic_fifo_level,
+            header.sink.valid,
+            header.sink.ready,
+            header.sink.first,
+            header.source.valid,
+            header.source.ready,
+        ]
+        self.analyzer = LiteScopeAnalyzer(analyzer_signals,
+            depth        = depth,
+            clock_domain = "sys",
+            register     = True,
+            csr_csv      = "test/analyzer.csv"
+        )
+
     # RFIC.
     def add_ad9361_spi_probe(self, depth=4096):
         analyzer_signals = [self.platform.lookup_request("ad9361_spi")]
@@ -1946,6 +2032,7 @@ def main():
     probeopts.add_argument("--with-si5351-i2c-probe",  action="store_true", help="Enable SI5351 I2C Probe.")
     probeopts.add_argument("--with-eth-phy-rx-probe",  action="store_true", help="Enable raw Ethernet PHY RX Probe.")
     probeopts.add_argument("--with-eth-tx-probe",      action="store_true", help="Enable Ethernet Tx Probe.")
+    probeopts.add_argument("--with-eth-tx-gate-probe", action="store_true", help="Enable Ethernet TX timed-gate Probe (FIFOs, gate, RFIC underflows).")
     probeopts.add_argument("--with-ad9361-spi-probe",  action="store_true", help="Enable AD9361 SPI Probe.")
     probeopts.add_argument("--with-ad9361-data-probe", action="store_true", help="Enable AD9361 Data Probe.")
 
@@ -2068,6 +2155,8 @@ def main():
         soc.add_eth_phy_rx_probe()
     if args.with_eth_tx_probe:
         soc.add_eth_tx_probe()
+    if args.with_eth_tx_gate_probe:
+        soc.add_eth_tx_gate_probe()
     if args.with_ad9361_spi_probe:
         soc.add_ad9361_spi_probe()
     if args.with_ad9361_data_probe:

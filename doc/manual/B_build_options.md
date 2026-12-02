@@ -164,6 +164,7 @@ The probe options are mutually exclusive: a build holds one LiteScope analyzer a
 | `--with-si5351-i2c-probe` | I2C bus and sequencer of the clock generator |
 | `--with-eth-phy-rx-probe` | Raw RX symbols of the Ethernet PHY |
 | `--with-eth-tx-probe` | Stream entering the Ethernet TX streamer |
+| `--with-eth-tx-gate-probe` | Ethernet TX path from the TX FIFO to the RFIC: timed-TX gate, FIFO levels, loss counters |
 | `--with-ad9361-spi-probe` | SPI pins of the AD9361 |
 | `--with-ad9361-data-probe` | TX and RX samples of the RFIC PHY |
 

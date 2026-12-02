@@ -497,6 +497,38 @@ If one lane and one disparity do not trigger, try `eth_phy_rx_symbol1` and the o
 Before a capture, read `eth_phy_pcs_status`: it gives the link state, the SGMII detection and
 the ability word received from the link partner.
 
+### Ethernet TX gate probe {#debug-litescope-eth-tx-gate}
+
+When the RFIC runs out of TX samples over Ethernet (`ad9361_tx_underflow_events`), the
+registers tell where samples are lost before the RFIC:
+
+- the MAC (`eth_tx_status_mac_crc_errors`, `eth_tx_status_mac_preamble_errors`);
+- the TX FIFO (`eth_tx_status_drops`);
+- the frames (`header_tx_resyncs`);
+- the gate (`header_tx_underflow`).
+
+When they all stay at 0, the samples came too late. The Ethernet TX gate probe shows the path
+around the underflow:
+
+- the state of the gate and the slack of its frame;
+- the levels of the TX FIFO and of the RFIC FIFO;
+- the low bits of the counters, which a subsampled capture keeps.
+
+Trigger on the underflow, with a subsampling that spans several frames (32: 2.6 ms):
+
+```sh
+./litex_m2sdr.py --variant=baseboard --with-eth --with-eth-tx-gate-probe --build --load
+litescope_cli --csv test/analyzer.csv --csr-csv scripts/csr.csv \
+    --value-trigger basesoc_rfic_tx_underflow 1 --subsampling 32 --offset 4096 \
+    --dump /tmp/eth-tx-gate.csv
+```
+
+A frame without a time (timestamp 0) goes through the gate at once. Its slack then reads as
+minus the board time.
+
+Example: a stream whose underflows came with both FIFOs empty and every frame untimed. The host
+had stopped sending for longer than its lead, and the gate had nothing to hold.
+
 When the predefined probes are too wide, add a temporary narrow probe and commit only a version
 that can be reused. For a one-off probe, record the captured signals and the conclusion in the
 commit message or in a debug note.

@@ -46,7 +46,7 @@ Bank `capability`.
 | Register | Offset | Bits | Access | Description |
 |----------------------------|-------------|--------|---------|----------------------------------------|
 | `api_version` | `0x0000` | 32 | ro | API Version of the gateware (e.g., 0x0100 for v1.0). |
-| `features` | `0x0004` | 16 | ro | Hardware feature presence bitfield. |
+| `features` | `0x0004` | 17 | ro | Hardware feature presence bitfield. |
 | `pcie_config` | `0x0008` | 5 | ro | PCIe configuration. Valid only if features.pcie is set. |
 | `eth_config` | `0x000c` | 4 | ro | Ethernet configuration. Valid only if features.eth is set. |
 | `sata_config` | `0x0010` | 4 | ro | SATA configuration. Valid only if features.sata is set. |
@@ -72,6 +72,7 @@ Fields of `features`:
 | `eth_tx_header` | 13 | Ethernet TX stream marks its buffers: TX header and hardware timed TX over Ethernet. |
 | `eth_tx_status` | 14 | Ethernet TX FIFO level and dropped datagrams are readable: flow control of the host. |
 | `txnrx_auto` | 15 | TX gating of the RFIC on the TXNRX pin (ad9361 txnrx_control, header tx_lead). |
+| `tx_loss_` `counters` | 16 | TX losses before the gate are counted: header tx_resyncs, Ethernet MAC receive errors (eth_tx_status). |
 
 Fields of `pcie_config`:
 
@@ -576,6 +577,7 @@ Bank `header`.
 | `tx_underflow` | `0x0038` | 32 | ro | TX underflow count: timed frames that missed their air-time (dropped whole; the RFIC aired zeros for them). |
 | `rx_offset` | `0x003c` | 64 | rw | RX timestamp offset (ns): subtracted from the FPGA time before insertion into the RX header, referring the stamp back to the antenna plane (the mirror of tx_offset). Reset `0x0`. |
 | `tx_lead` | `0x0044` | 32 | rw | TX lead time (ns): the TX path of the RFIC is turned on this long before a timed frame airs, when the TX gating of the RFIC (ad9361 txnrx_control.auto) is enabled. Reset `0x4e20`. |
+| `tx_resyncs` | `0x0048` | 32 | ro | TX resync count: times the TX header extractor skipped words to find the start of a frame, after data lost before the gate (free-running). The frame whose start was lost is not transmitted, the RFIC airs zeros in its place. |
 
 Fields of `tx_control`:
 
@@ -880,6 +882,8 @@ Bank `eth_tx_status`.
 | `fifo_level` | `0x0000` | 32 | ro | Words of 64 bits in the Ethernet TX FIFO. |
 | `fifo_depth` | `0x0004` | 32 | ro | Depth of the Ethernet TX FIFO, in words of 64 bits. |
 | `drops` | `0x0008` | 32 | ro | Datagrams dropped for lack of room in the Ethernet TX FIFO (free-running). |
+| `mac_crc_errors` | `0x000c` | 32 | ro | Ethernet frames received with a bad CRC and discarded by the MAC (free-running). |
+| `mac_preamble_` `errors` | `0x0010` | 32 | ro | Ethernet frames received with a bad preamble and discarded by the MAC (free-running). |
 
 ## Ethernet RX mode {#reg-eth-rx-mode}
 

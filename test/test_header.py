@@ -840,3 +840,64 @@ def test_gate_tx_lead():
 
             run_simulation(dut, gen())
             assert any(seen) == expect, (dw, timestamp, time_start, seen)
+
+def _extractor_resyncs(frames, frame_cycles=3):
+    """Untimed frames (timestamp 0) into the extractor: (resyncs, payload words out)."""
+    dut = HeaderInserterExtractor(mode="extractor", data_width=64, with_csr=False)
+    out = []
+
+    def gen():
+        yield dut.enable.eq(1)
+        yield dut.header_enable.eq(1)
+        yield dut.frame_cycles.eq(frame_cycles)
+        yield dut.source.ready.eq(1)
+        for words in frames:
+            for i, word in enumerate(words):
+                yield dut.sink.valid.eq(1)
+                yield dut.sink.first.eq(i == 0)
+                yield dut.sink.data.eq(word)
+                yield
+                while not (yield dut.sink.ready):
+                    yield
+        yield dut.sink.valid.eq(0)
+        for _ in range(8):
+            yield
+
+    @passive
+    def mon():
+        while True:
+            if (yield dut.source.valid) and (yield dut.source.ready):
+                out.append((yield dut.source.data))
+            yield
+
+    resyncs = []
+    def end():
+        for _ in range(400):
+            yield
+        resyncs.append((yield dut.resyncs))
+
+    run_simulation(dut, [gen(), mon(), end()])
+    return resyncs[0], out
+
+def test_header_extractor_no_resync_on_whole_frames():
+    sync = 0x5aa5_5aa5_5aa5_5aa5
+    frames = [[sync, 0, 0x100 + 3*n, 0x101 + 3*n, 0x102 + 3*n] for n in range(3)]
+    resyncs, out = _extractor_resyncs(frames)
+    assert resyncs == 0
+    assert out == [0x100 + i for i in range(9)]
+
+def test_header_extractor_counts_a_resync_after_lost_data():
+    # The second frame lost a word (a datagram on Ethernet): the extractor completes it with the
+    # start of the third frame, skips the rest of the third frame and finds the fourth: one resync.
+    sync = 0x5aa5_5aa5_5aa5_5aa5
+    frames = [
+        [sync, 0, 0x100, 0x101, 0x102],
+        [sync, 0, 0x110,        0x112],
+        [sync, 0, 0x120, 0x121, 0x122],
+        [sync, 0, 0x130, 0x131, 0x132],
+    ]
+    resyncs, out = _extractor_resyncs(frames)
+    assert resyncs == 1
+    assert out[:3] == [0x100, 0x101, 0x102]
+    assert out[-3:] == [0x130, 0x131, 0x132]
+    assert 0x120 not in out
