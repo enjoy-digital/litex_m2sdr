@@ -18,6 +18,9 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**Board Register**
+- Added `capability.board` (read-only, appended): board ID (`0x00`: LiteX-M2SDR, `0x80`-`0xff`: boards outside this repository), board revision, RFIC type (`0x0`: AD9361, `0x8`-`0xf`: RFICs supported outside this repository), RFIC count, FPGA index and sample resolution, from the board descriptor. `capability.board_info.variant` `0b11` is "other board". `m2sdr_util info` prints the board and RFIC (and the RPI5Hat variant, shown as "Reserved" before).
+
 **Board FPGA Family**
 - The board descriptor also creates the FPGA utilities (ICAP, XADC, DNA) and the PCIe PHY with its configuration and timing constraints (7-Series implementations by default), and gives the supported PCIe generations, the FPGA family, an optional default system clock and the CSR bus address width. `--pcie-gen` and `--pcie-lanes` default to the board (Gen2 x1 on the LiteX-M2SDR, as before); Gen3/Gen4 are rejected on 7-Series. `capability.pcie_config` encodes Gen3/Gen4 and x8, decoded by `m2sdr_util` and SoapySDR. The generated gateware of the LiteX-M2SDR builds is unchanged.
 

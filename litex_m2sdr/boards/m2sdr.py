@@ -16,7 +16,7 @@ from litex.soc.cores.spi_flash import S7SPIFlash
 
 from litex_m2sdr import Platform, _io_baseboard, M2_PCIE_GT_LOCS
 
-from litex_m2sdr.boards.base                import SDRBoard
+from litex_m2sdr.boards.base                import SDRBoard, BOARD_ID_M2SDR
 from litex_m2sdr.gateware.si5351            import SI5351
 from litex_m2sdr.gateware.clock_discipline  import MMCMPhaseDiscipline
 from litex_m2sdr.gateware.time              import TimeGenerator
@@ -145,6 +145,7 @@ class CRG(LiteXModule):
 
 class M2SDRBoard(SDRBoard):
     name       = "m2sdr"
+    board_id   = BOARD_ID_M2SDR
     features   = {"pcie", "pcie_ptm", "eth", "sata", "usb3", "wr", "gpio", "pps_input"}
     pcie_lanes = [1, 2, 4]
 

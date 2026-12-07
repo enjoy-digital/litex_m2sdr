@@ -38,7 +38,9 @@ class Capability(LiteXModule):
         # TX losses.
         tx_loss_counters=False,
         # Flash.
-        flash_image_size=0):
+        flash_image_size=0,
+        # Board identification (see litex_m2sdr/boards/base.py).
+        board_id=0, board_revision=0, rfic_type=0, rfic_count=1, fpga_index=0, sample_bits=12):
 
         # API Version.
         # ------------
@@ -156,14 +158,14 @@ class Capability(LiteXModule):
 
         # Board Info.
         # -----------
-        variant_map   = {"m2": 0, "baseboard": 1, "rpi5hat": 2}
+        variant_map   = {"m2": 0, "baseboard": 1, "rpi5hat": 2, "other": 3}
         variant_value = variant_map.get(variant, 0)
         self._board_info = CSRStatus(32, fields=[
             CSRField("variant",  size=2, offset=0, reset=variant_value, values=[
                 ("``0b00``", "M.2"),
                 ("``0b01``", "Baseboard"),
                 ("``0b10``", "RPI5Hat"),
-                ("``0b11``", "Reserved"),
+                ("``0b11``", "Other board (see board register)."),
             ], description="Board variant."),
             CSRField("jtagbone", size=1, offset=2, reset=int(jtagbone), description="JTAGBone enabled."),
             CSRField("eth_sfp",  size=1, offset=3, reset=int(eth_sfp),  description="Ethernet SFP index."),
@@ -175,3 +177,20 @@ class Capability(LiteXModule):
         # Flash.
         # ------
         self._flash_image_size = CSRStatus(32, reset=flash_image_size, description="Size of a bitstream image in the SPI Flash, offset of the operational image (0: unknown).")
+
+        # Board.
+        # ------
+        self._board = CSRStatus(32, fields=[
+            CSRField("board_id",    size=8, offset=0,  reset=board_id, values=[
+                ("``0x00``",          "LiteX-M2SDR."),
+                ("``0x80``-``0xff``", "Board outside this repository."),
+            ], description="Board ID."),
+            CSRField("revision",    size=8, offset=8,  reset=board_revision, description="Board revision (board specific)."),
+            CSRField("rfic_type",   size=4, offset=16, reset=rfic_type, values=[
+                ("``0x0``",         "AD9361."),
+                ("``0x8``-``0xf``", "RFIC supported outside this repository."),
+            ], description="RFIC type."),
+            CSRField("rfic_count",  size=4, offset=20, reset=rfic_count,  description="Number of RFICs."),
+            CSRField("fpga_index",  size=2, offset=24, reset=fpga_index,  description="FPGA index on multi-FPGA boards (0: main FPGA)."),
+            CSRField("sample_bits", size=5, offset=26, reset=sample_bits, description="RFIC sample resolution in bits (12: AD9361)."),
+        ], description="Board identification.")

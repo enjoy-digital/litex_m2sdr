@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from litex_m2sdr.boards      import BOARD_NAMES, get_board
-from litex_m2sdr.boards.base import SDRBoard
+from litex_m2sdr.boards.base import SDRBoard, BOARD_ID_M2SDR, BOARD_ID_EXTERNAL
 
 # Helpers ------------------------------------------------------------------------------------------
 
@@ -69,6 +69,8 @@ def test_soc_defaults_to_the_m2sdr_board():
     assert soc.board.variant == "m2"
     assert soc.platform.device.startswith("xc7a200t")
     assert soc.capability._flash_image_size.status.reset.value == 0x00800000
+    assert soc.capability._board.fields.board_id.reset.value   == BOARD_ID_M2SDR
+    assert soc.capability._board.fields.rfic_count.reset.value == 1
 
 # FPGA Family / PCIe Generation --------------------------------------------------------------------
 
@@ -83,3 +85,8 @@ def test_board_defaults():
     assert board.pcie_lanes[0]     == 1
     assert board.csr_address_width == 15
     assert board.sys_clk_freq is None
+
+def test_board_ids():
+    assert get_board("m2sdr").board_id == BOARD_ID_M2SDR
+    assert PCIeOnlyBoard().board_id    == BOARD_ID_EXTERNAL
+    assert PCIeOnlyBoard().variant     == "other"

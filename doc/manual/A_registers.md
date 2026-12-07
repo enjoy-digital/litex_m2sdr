@@ -52,6 +52,7 @@ Bank `capability`.
 | `sata_config` | `0x0010` | 4 | ro | SATA configuration. Valid only if features.sata is set. |
 | `board_info` | `0x0014` | 6 | ro | Board-level configuration. |
 | `flash_image_` `size` | `0x0018` | 32 | ro | Size of a bitstream image in the SPI Flash, offset of the operational image (0: unknown). |
+| `board` | `0x001c` | 31 | ro | Board identification. |
 
 Fields of `features`:
 
@@ -107,6 +108,17 @@ Fields of `board_info`:
 | `eth_sfp` | 3 | Ethernet SFP index. |
 | `wr_sfp` | 4 | White Rabbit SFP index. |
 | `usb3_sfp` | 5 | USB3 SFP index. |
+
+Fields of `board`:
+
+| Field | Bits | Description |
+|------------------------|---------|------------------------------------------------------|
+| `board_id` | 7:0 | Board ID. |
+| `revision` | 15:8 | Board revision (board specific). |
+| `rfic_type` | 19:16 | RFIC type. |
+| `rfic_count` | 23:20 | Number of RFICs. |
+| `fpga_index` | 25:24 | FPGA index on multi-FPGA boards (0: main FPGA). |
+| `sample_bits` | 30:26 | RFIC sample resolution in bits (12: AD9361). |
 
 ## SoC controller (LiteX) {#reg-ctrl}
 

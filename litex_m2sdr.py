@@ -422,6 +422,12 @@ class BaseSoC(SoCMini):
 
             # Board.
             variant        = variant,
+            board_id       = board.board_id,
+            board_revision = board.revision_id,
+            fpga_index     = board.fpga_index,
+            rfic_type      = board.rfic_type,
+            rfic_count     = board.rfic_count,
+            sample_bits    = board.sample_bits,
             jtagbone       = with_jtagbone,
             eth_sfp        = eth_sfp,
             wr_sfp         = capability_wr_sfp,

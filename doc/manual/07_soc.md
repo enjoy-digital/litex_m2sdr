@@ -296,10 +296,12 @@ read-only registers holds the build configuration as constants (`Capability`).
 |------------------------------------------------------------------------|------------------------------------------------------------------------------|
 | `capability_api_version` | Version of the register interface, major in bits 31:16, minor in bits 15:0. The value is `0x00010000`, version 1.0 |
 | `capability_features`    | One bit per optional feature, see the next table                   |
-| `capability_pcie_config` | PCIe speed (bits 1:0), lanes (bits 3:2), PTM (bit 4)               |
+| `capability_pcie_config` | PCIe speed (bits 1:0, Gen1 to Gen4), lanes (bits 3:2, x1 to x8), PTM (bit 4) |
 | `capability_eth_config`  | Ethernet speed (bits 1:0), PTP (bit 2), PTP RFIC clock (bit 3)     |
 | `capability_sata_config` | SATA generation (bits 1:0), mode (bits 3:2)                        |
 | `capability_board_info`  | Variant (bits 1:0), JTAGBone (bit 2), Ethernet SFP (bit 3), White Rabbit SFP (bit 4), USB3 SFP (bit 5) |
+| `capability_flash_image_size` | Size of a bitstream image in the SPI Flash, offset of the operational image |
+| `capability_board`       | Board ID (bits 7:0, `0x00`: LiteX-M2SDR, `0x80`-`0xff`: boards outside this repository), revision (bits 15:8), RFIC type (bits 19:16, `0x0`: AD9361), RFIC count (bits 23:20), FPGA index (bits 25:24), sample bits (bits 30:26) |
 
 `capability_features` has these bits.
 
