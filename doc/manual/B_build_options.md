@@ -12,7 +12,7 @@ keyword arguments: `--with-eth` is `with_eth=True`, `--eth-phy=2500basex` is
 ## Variant and actions {#opt-actions}
 
 | Option | Default | Effect |
-|-----------------------------------|-------------|----------------------------------------------------|
+|----------------------------|-------------------------|---------------------------------------|
 | `--variant` | `m2` | Carrier: `m2` or `baseboard` ([Variants](#soc-variants)) |
 | `--toolchain` | `vivado` | FPGA toolchain: `vivado` or `openxc7`, experimental ([openXC7](#build-openxc7)) |
 | `--sys-clk-freq` | see below | System clock frequency in Hz |
@@ -23,6 +23,9 @@ keyword arguments: `--with-eth` is `with_eth=True`, `--eth-phy=2500basex` is
 | `--reset` | off | Reset the FPGA through the JTAG programmer |
 | `--rescan` | off | Rescan the PCIe bus and reload the driver after the load or the flash |
 | `--driver` | off | Copy the generic LitePCIe driver over the software of the repository |
+| `--output-dir` | `build` | Base directory of the builds, one sub-directory per build |
+| `--csr-csv` | `scripts/csr.csv` | Register map of the build, in CSV |
+| `--software-dir` | package | Software directory that receives the generated headers (`litex_m2sdr/software` by default) |
 | `--without-jtagbone` | off | Remove the JTAGBone host bridge |
 
 The default system clock is 125 MHz, except 100 MHz with `--with-eth`; a `--eth-phy=2500basex`

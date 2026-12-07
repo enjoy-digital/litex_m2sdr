@@ -21,6 +21,9 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 **Adding A Board**
 - Manual: Adding a board chapter (board descriptor, RFIC core, capability IDs, register locations, registration and build, libm2sdr backend), with a buildable example board and backend (`doc/examples/`), checked by `test/test_example_board.py`.
 
+**Build Script Output Directories**
+- `litex_m2sdr.py --output-dir` (builds, `build` by default), `--csr-csv` (`scripts/csr.csv`) and `--software-dir` (generated `csr.h`/`soc.h`/`mem.h`): a board package builds out of this repository. The default software directory is the one of the package from any working directory (it was relative to the working directory); `--rescan` too.
+
 **SoC Module And External Boards**
 - `BaseSoC` (and `get_rfic_clk_freq()`, `get_eth_phy_kwargs()`) moved to `litex_m2sdr/soc.py`; `litex_m2sdr.py` is the command line and still exports them. Generated gateware unchanged.
 - Board registry open to other packages: `litex_m2sdr.boards.register_board(name, SDRBoard subclass)`, `litex_m2sdr.py --board-module=<module or .py file>` (repeatable) and `--revision` (`SDRBoard(revision=...)`, in the build name).

@@ -160,6 +160,10 @@ and loops TX back to RX. The tests build it and check its capability registers.
 ./litex_m2sdr.py --board-module=doc/examples/example_board.py --board=example --with-pcie
 ```
 
+A board package with software of its own keeps the generated headers there and builds out of
+this repository: `--software-dir`, `--output-dir` and `--csr-csv` ([Building the
+gateware](#building-gateware)).
+
 `BaseSoC` takes the board as an argument too, for a script of the board package:
 `BaseSoC(board=MyBoard(revision="r01"), with_pcie=True)`.
 
