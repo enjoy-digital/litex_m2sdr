@@ -47,7 +47,6 @@ from litex_m2sdr.gateware.constraints      import add_guarded_false_path        
 from litex_m2sdr.gateware.capability       import Capability
 from litex_m2sdr.gateware.clock_discipline import PTPClock10Discipline
 from litex_m2sdr.gateware.ad9361.core import AD9361RFIC
-from litex_m2sdr.gateware.qpll        import SharedQPLL
 from litex_m2sdr.gateware.time        import TimeNsToPS
 from litex_m2sdr.gateware.ptp_discipline import PTPTimeDiscipline, TimeDisciplineCDC
 from litex_m2sdr.gateware.ptp_identity   import PTPIdentityTracker
@@ -305,8 +304,8 @@ class BaseSoC(SoCMini):
             with_usb3         = with_usb3,
         )
 
-        # Shared QPLL.
-        self.qpll = SharedQPLL(platform,
+        # Shared QPLL (board).
+        self.qpll = board.create_qpll(platform,
             with_pcie       = with_pcie,
             with_eth        = with_eth | with_white_rabbit,
             eth_phy         = eth_phy,
@@ -489,7 +488,8 @@ class BaseSoC(SoCMini):
                 cmp_bufs_shared       = True,
                 dma_table_buffered    = True,
             )
-            self.pcie_phy.use_external_qpll(qpll_channel=self.qpll.get_channel("pcie"))
+            if self.qpll is not None:
+                self.pcie_phy.use_external_qpll(qpll_channel=self.qpll.get_channel("pcie"))
             # The DMA synchronizer (when not bypassed by software) waits for
             # this PPS pulse before declaring synced; PCIe streaming liveness
             # therefore depends on the time generator staying enabled. Each

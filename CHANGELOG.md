@@ -23,6 +23,10 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 **Build Script Output Directories**
 - `litex_m2sdr.py --output-dir` (builds, `build` by default), `--csr-csv` (`scripts/csr.csv`) and `--software-dir` (generated `csr.h`/`soc.h`/`mem.h`): a board package builds out of this repository. The default software directory is the one of the package from any working directory (it was relative to the working directory); `--rescan` too.
+**Kernel Driver: UltraScale+ Device IDs**
+- The kernel driver also binds to the PCIe device IDs of the LitePCIe UltraScale+ PHY (Gen2/Gen3/Gen4, x1 to x16, those of the LitePCIe driver), for the boards outside this repository. LiteX-M2SDR: unchanged.
+**Board QPLL Hook**
+- `SDRBoard.create_qpll()`: the QPLL shared by the 7-Series transceivers comes from the board (`SharedQPLL` by default); a board without one returns None and its PCIe PHY keeps its own PLL. Generated gateware unchanged.
 
 **SoC Module And External Boards**
 - `BaseSoC` (and `get_rfic_clk_freq()`, `get_eth_phy_kwargs()`) moved to `litex_m2sdr/soc.py`; `litex_m2sdr.py` is the command line and still exports them. Generated gateware unchanged.
