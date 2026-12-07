@@ -28,3 +28,25 @@ def test_csr_header_is_superset_of_reference_builds():
     text, conflicts = generate()
     assert conflicts == []
     assert text == read_committed_header()
+
+def test_csr_header_drops_renamed_registers():
+    # A register of the previous header that a reference build has at the same address under
+    # another name (renamed by the core) is dropped with its fields; the others are kept.
+    previous = CSRHeader.parse("\n".join([
+        "/* PHY Registers */",
+        "#define CSR_PHY_PHY_STATUS_ADDR 0x5000L",
+        "#define CSR_PHY_PHY_STATUS_SIZE 1",
+        "#define CSR_PHY_OTHER_ADDR 0x5004L",
+        "#define CSR_PHY_OTHER_SIZE 1",
+        "/* PHY Fields */",
+        "#define CSR_PHY_PHY_STATUS_LINK_OFFSET 0",
+        "#define CSR_PHY_PHY_STATUS_LINK_SIZE 1",
+    ]))
+    built = CSRHeader.parse("\n".join([
+        "/* PHY Registers */",
+        "#define CSR_PHY_STATUS_ADDR 0x5000L",
+        "#define CSR_PHY_STATUS_SIZE 1",
+    ]))
+    assert previous.drop_renamed(built) == ["CSR_PHY_PHY_STATUS"]
+    assert list(previous.blocks["PHY"]["regs"])   == ["CSR_PHY_OTHER_ADDR", "CSR_PHY_OTHER_SIZE"]
+    assert list(previous.blocks["PHY"]["fields"]) == []

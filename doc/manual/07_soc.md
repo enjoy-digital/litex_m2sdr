@@ -264,7 +264,8 @@ run. A test keeps the copy and the gateware in agreement (`test/test_csr_map.py`
 `scripts/gen_csr_superset.py` generates the committed copy: it elaborates reference builds
 (`m2` PCIe x1, x4 and PTM, `baseboard` Ethernet with and without PTP), merges their registers
 with the ones of the committed header, so that the registers of the builds it does not elaborate
-are kept, and fails when a name has two values. Run it with `--write` after a register change,
+are kept, and fails when a name has two values. A register of the committed header that a
+reference build has at the same address under another name, renamed by its core, is dropped. Run it with `--write` after a register change,
 instead of committing the header of one build; without `--write` it only checks the header
 (`test/test_csr_superset.py`). When a build has rewritten the working copy, the script and the
 test read the committed header from git.

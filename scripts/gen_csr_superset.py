@@ -123,6 +123,30 @@ class CSRHeader:
                     else:
                         b[kind].setdefault(name, value)
 
+    def drop_renamed(self, other):
+        """Drop the registers (and their fields) that other has under another name at the same
+        address of the same block: registers renamed by the cores (ex LiteX PCIe PHY
+        phy_link_status -> link_status). Return the dropped register names."""
+        dropped = []
+        for block, b in self.blocks.items():
+            ob = other.blocks.get(block)
+            if ob is None:
+                continue
+            addrs = {v for n, v in ob["regs"].items() if n.endswith("_ADDR")}
+            regs  = [n[:-len("_ADDR")] for n in b["regs"] if n.endswith("_ADDR")]
+            for reg in regs:
+                if (f"{reg}_ADDR" in ob["regs"]) or (b["regs"][f"{reg}_ADDR"] not in addrs):
+                    continue
+                b["regs"].pop(f"{reg}_ADDR")
+                b["regs"].pop(f"{reg}_SIZE", None)
+                for field in list(b["fields"]):
+                    # Field of reg: reg is its longest register prefix.
+                    owner = max((r for r in regs if field.startswith(f"{r}_")), key=len, default=None)
+                    if owner == reg:
+                        b["fields"].pop(field)
+                dropped.append(reg)
+        return dropped
+
     def _sorted_regs(self, regs):
         # Keep _ADDR/_SIZE pairs together, ordered by address.
         addrs = [(int(v.rstrip("L"), 0), n[:-len("_ADDR")]) for n, v in regs.items() if n.endswith("_ADDR")]
@@ -208,17 +232,25 @@ def elaborate_csr_header(script, kwargs):
 def generate(builds=REFERENCE_BUILDS, base_text=None):
     """Return (header text, conflicts)."""
     base_text = read_committed_header() if base_text is None else base_text
-    superset  = CSRHeader.parse(base_text)
+    built     = CSRHeader()
     conflicts = []
-    origins   = ["previously committed header (builds not elaborated here, ex USB3/White Rabbit)"]
+    origins   = []
     for description, script, kwargs in builds:
         text, family = elaborate_csr_header(script, kwargs)
         header = CSRHeader.parse(text)
         if family != "s7":
             for block in FAMILY_SPECIFIC_BLOCKS:
                 header.blocks.pop(block.upper(), None) # Blocks named in upper case in csr.h.
-        superset.merge(header, description, conflicts)
+        built.merge(header, description, conflicts)
         origins.append(description)
+
+    # Previous header (registers of the builds not elaborated here), without the registers that the
+    # reference builds have renamed, then the reference builds.
+    superset = CSRHeader.parse(base_text)
+    for reg in superset.drop_renamed(built):
+        print(f"Dropped {reg} (renamed: same address as a register of the reference builds).", file=sys.stderr)
+    superset.merge(built, "reference builds", conflicts)
+    origins  = ["previously committed header (builds not elaborated here, ex USB3/White Rabbit)"] + origins
     return superset.render(origins), conflicts
 
 # Main ---------------------------------------------------------------------------------------------
