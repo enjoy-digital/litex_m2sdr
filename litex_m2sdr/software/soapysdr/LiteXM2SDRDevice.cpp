@@ -220,6 +220,8 @@ unsigned decode_pcie_gen(uint32_t pcie_config)
     switch (speed) {
     case 0: return 1;
     case 1: return 2;
+    case 2: return 3;
+    case 3: return 4;
     default: return 0;
     }
 #else
@@ -239,6 +241,7 @@ unsigned decode_pcie_lanes(uint32_t pcie_config)
     case 0: return 1;
     case 1: return 2;
     case 2: return 4;
+    case 3: return 8;
     default: return 0;
     }
 #else

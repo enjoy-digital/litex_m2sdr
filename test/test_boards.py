@@ -69,3 +69,17 @@ def test_soc_defaults_to_the_m2sdr_board():
     assert soc.board.variant == "m2"
     assert soc.platform.device.startswith("xc7a200t")
     assert soc.capability._flash_image_size.status.reset.value == 0x00800000
+
+# FPGA Family / PCIe Generation --------------------------------------------------------------------
+
+def test_board_rejects_pcie_gen3_on_7series():
+    with pytest.raises(ValueError, match="PCIe Gen3 needs an UltraScale\\+ FPGA"):
+        get_board("m2sdr").check(with_pcie=True, pcie_lanes=1, pcie_gen=3)
+
+def test_board_defaults():
+    board = get_board("m2sdr")
+    assert board.fpga_family       == "s7"
+    assert board.pcie_gens[0]      == 2
+    assert board.pcie_lanes[0]     == 1
+    assert board.csr_address_width == 15
+    assert board.sys_clk_freq is None

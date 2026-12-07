@@ -28,14 +28,10 @@ from litex.soc.integration.soc      import SoCBusHandler
 from litex.soc.integration.soc      import SoCRegion
 
 from litex.soc.cores.clock     import *
-from litex.soc.cores.icap      import ICAP
-from litex.soc.cores.xadc      import S7SystemMonitor
-from litex.soc.cores.dna       import S7DNA
 
 from litex.build.generic_platform import IOStandard
 
 from litepcie.common            import *
-from litepcie.phy.s7pciephy     import S7PCIEPHY
 from liteeth.phy.a7_1000basex import A7_1000BASEX, A7_2500BASEX
 from liteeth.core             import LiteEthUDPIPCore
 from liteeth.frontend.stream  import LiteEthStream2UDPTX, LiteEthUDP2StreamRX
@@ -64,7 +60,6 @@ from litex_m2sdr.gateware.pps         import PPSGenerator
 from litex_m2sdr.gateware.pcie        import (
     PCIeLinkResetWorkaround,
     LitePCIeWishboneBurstReadSlave,
-    add_s7_pcie_timing_constraints,
 )
 from litex_m2sdr.gateware.header      import TXRXHeader, TXHeaderPacketMarker
 from litex_m2sdr.gateware.udp         import UDPPacketDropper, UDPTXStatus
@@ -257,6 +252,7 @@ class BaseSoC(SoCMini):
             with_pcie         = with_pcie,
             with_pcie_ptm     = with_pcie_ptm,
             pcie_lanes        = pcie_lanes,
+            pcie_gen          = pcie_gen,
             with_eth          = with_eth,
             with_sata         = with_sata,
             with_usb3         = with_usb3,
@@ -329,7 +325,7 @@ class BaseSoC(SoCMini):
         SoCMini.__init__(self, platform, sys_clk_freq,
             ident             = f"{board.ident()} / built on",
             ident_version     = True,
-            csr_address_width = 15,
+            csr_address_width = board.csr_address_width,
         )
 
         # Clocking ---------------------------------------------------------------------------------
@@ -375,7 +371,7 @@ class BaseSoC(SoCMini):
 
             # PCIe Capabilities.
             pcie_enabled    = with_pcie,
-            pcie_speed      = {1: "gen1", 2: "gen2"}[pcie_gen],
+            pcie_speed      = f"gen{pcie_gen}",
             pcie_lanes      = pcie_lanes,
             pcie_ptm        = with_pcie_ptm,
 
@@ -468,16 +464,16 @@ class BaseSoC(SoCMini):
 
         # ICAP -------------------------------------------------------------------------------------
 
-        self.icap = ICAP()
+        self.icap = board.create_icap(self, sys_clk_freq)
         self.icap.add_reload()
 
         # XADC -------------------------------------------------------------------------------------
 
-        self.xadc = S7SystemMonitor()
+        self.xadc = board.create_xadc(self)
 
         # DNA --------------------------------------------------------------------------------------
 
-        self.dna = S7DNA()
+        self.dna = board.create_dna(self)
 
         # SPI Flash --------------------------------------------------------------------------------
 
@@ -494,27 +490,8 @@ class BaseSoC(SoCMini):
             # Downstream subclasses may request extra channels to stream side-band results of
             # custom RFIC-plane processing (see add_rfic_datapath()); DMA0 keeps its role.
             assert pcie_dmas >= 1
-            self.pcie_phy = S7PCIEPHY(platform, board.request_pcie_pads(platform, pcie_lanes),
-                data_width                = {1: 64, 2: 64, 4: 128}[pcie_lanes],
-                bar0_size                 = 0x10_0000,
-                with_ptm                  = with_pcie_ptm,
-                cd                        = "sys",
-                pclk_mux_direct_from_mmcm = (pcie_lanes == 1),
-            )
-            self.comb += ClockSignal("refclk_pcie").eq(self.pcie_phy.pcie_refclk)
-            board.add_pcie_gt_constraints(self, pcie_lanes)
-            self.pcie_phy.update_config({
-                "PCIe_Blk_Locn"            : "X0Y0",
-                "Base_Class_Menu"          : "Wireless_controller",
-                "Sub_Class_Interface_Menu" : "RF_controller",
-                "Class_Code_Base"          : "0D",
-                "Class_Code_Sub"           : "10",
-                "Bar0_Scale"               : "Megabytes",
-                "Bar0_Size"                : 1,
-                "Link_Speed"               : {1: "2.5_GT/s", 2: "5.0_GT/s"}[pcie_gen],
-                "Trgt_Link_Speed"          : {1: "4'h1",     2: "4'h2"}[pcie_gen],
-                }
-            )
+            self.pcie_phy = board.create_pcie_phy(self, pcie_lanes, pcie_gen, with_pcie_ptm)
+            board.configure_pcie_phy(self, pcie_lanes, pcie_gen)
 
             # Optional workaround for hosts requiring repeated link training attempts.
             if with_pcie_reset_workaround:
@@ -1248,7 +1225,7 @@ class BaseSoC(SoCMini):
         self.dna.add_timing_constraints(platform, sys_clk_freq, self.crg.cd_sys.clk)
 
         if with_pcie:
-            add_s7_pcie_timing_constraints(platform, pcie_lanes=pcie_lanes)
+            board.add_pcie_timing_constraints(self, pcie_lanes)
 
         # Ethernet transceiver clocks.
         if with_eth:
@@ -1797,8 +1774,8 @@ def main():
     parser.add_argument("--with-pcie",       action="store_true", help="Enable PCIe Communication.")
     parser.add_argument("--with-pcie-ptm",   action="store_true", help="Enable PCIe PTM.")
     parser.add_argument("--with-pcie-reset-workaround", action="store_true", help="Toggle PCIe reset periodically until link-up.")
-    parser.add_argument("--pcie-gen",        default=2, type=int, help="PCIe Generation.", choices=[1, 2])
-    parser.add_argument("--pcie-lanes",      default=1, type=int, help="PCIe Lanes.", choices=[1, 2, 4])
+    parser.add_argument("--pcie-gen",        default=None, type=int, help="PCIe Generation (default: from the board).", choices=[1, 2, 3, 4])
+    parser.add_argument("--pcie-lanes",      default=None, type=int, help="PCIe Lanes (default: from the board).", choices=[1, 2, 4, 8])
     parser.add_argument("--pcie-dmas",       default=1, type=int, help="Number of PCIe DMA channels (subclasses may use >1 for side-band streams).")
     parser.add_argument("--pcie-ip-sources", default=None,        help="Vivado-generated pcie_s7 IP directory (with synth/ and source/), required for PCIe with --toolchain=openxc7.")
 
@@ -1899,12 +1876,18 @@ def main():
     if args.wr_status and not args.with_white_rabbit:
         return
 
-    default_sys_clk_freq = 125e6 if (args.with_eth and args.eth_phy == "2500basex") else (100e6 if args.with_eth else 125e6)
-    if args.sys_clk_freq is None:
-        args.sys_clk_freq = default_sys_clk_freq
-
     # Board.
     board = get_board(args.board, variant=args.variant)
+    if args.pcie_gen is None:
+        args.pcie_gen = board.pcie_gens[0]
+    if args.pcie_lanes is None:
+        args.pcie_lanes = board.pcie_lanes[0]
+
+    default_sys_clk_freq = 125e6 if (args.with_eth and args.eth_phy == "2500basex") else (100e6 if args.with_eth else 125e6)
+    if board.sys_clk_freq is not None:
+        default_sys_clk_freq = board.sys_clk_freq
+    if args.sys_clk_freq is None:
+        args.sys_clk_freq = default_sys_clk_freq
 
     # Build SoC.
     soc = BaseSoC(
