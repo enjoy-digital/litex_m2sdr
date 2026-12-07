@@ -21,6 +21,8 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 **Adding A Board**
 - Manual: Adding a board chapter (board descriptor, RFIC core, capability IDs, register locations, registration and build, libm2sdr backend), with a buildable example board and backend (`doc/examples/`), checked by `test/test_example_board.py`.
 
+**Kernel Driver: UltraScale+ Device IDs**
+- The kernel driver also binds to the PCIe device IDs of the LitePCIe UltraScale+ PHY (Gen2/Gen3/Gen4, x1 to x16, those of the LitePCIe driver), for the boards outside this repository. LiteX-M2SDR: unchanged.
 **Board QPLL Hook**
 - `SDRBoard.create_qpll()`: the QPLL shared by the 7-Series transceivers comes from the board (`SharedQPLL` by default); a board without one returns None and its PCIe PHY keeps its own PLL. Generated gateware unchanged.
 
