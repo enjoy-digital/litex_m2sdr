@@ -23,6 +23,7 @@ from litex.soc.cores.dna       import S7DNA
 from litepcie.phy.s7pciephy import S7PCIEPHY
 
 from litex_m2sdr.gateware.time import TimeGenerator
+from litex_m2sdr.gateware.qpll import SharedQPLL
 from litex_m2sdr.gateware.pcie import add_s7_pcie_timing_constraints
 
 # Capability IDs -----------------------------------------------------------------------------------
@@ -235,6 +236,13 @@ class SDRBoard:
 
     def create_dna(self, soc):
         return S7DNA()
+
+    # Shared QPLL ----------------------------------------------------------------------------------
+
+    def create_qpll(self, platform, **kwargs):
+        """QPLL shared by the 7-Series transceivers (PCIe, Ethernet, SATA, USB3), None on a board
+        without one (the PCIe PHY then uses its own PLL)."""
+        return SharedQPLL(platform, **kwargs)
 
     # PCIe -----------------------------------------------------------------------------------------
 

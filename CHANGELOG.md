@@ -23,6 +23,10 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 **Board Names**
 - libm2sdr: `m2sdr_board_register_name(board_id, name)` for the board IDs `0x80`-`0xff` (`m2sdr_rfic.h`), `m2sdr_board_name()`, `board_name` in `m2sdr_get_rfic_info()`. `m2sdr_util info` prints the name of the board and of the registered RFIC backend; the SoapySDR hardware key of a board outside this repository starts with its name (`LiteX-M2SDR-board-0x..` without one). LiteX-M2SDR: unchanged.
+**Kernel Driver: UltraScale+ Device IDs**
+- The kernel driver also binds to the PCIe device IDs of the LitePCIe UltraScale+ PHY (Gen2/Gen3/Gen4, x1 to x16, those of the LitePCIe driver), for the boards outside this repository. LiteX-M2SDR: unchanged.
+**Board QPLL Hook**
+- `SDRBoard.create_qpll()`: the QPLL shared by the 7-Series transceivers comes from the board (`SharedQPLL` by default); a board without one returns None and its PCIe PHY keeps its own PLL. Generated gateware unchanged.
 
 **SoC Module And External Boards**
 - `BaseSoC` (and `get_rfic_clk_freq()`, `get_eth_phy_kwargs()`) moved to `litex_m2sdr/soc.py`; `litex_m2sdr.py` is the command line and still exports them. Generated gateware unchanged.

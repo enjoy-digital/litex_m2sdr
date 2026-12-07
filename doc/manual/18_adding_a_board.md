@@ -62,6 +62,7 @@ connections, pads, constraints.
 | `create_pps_input()` | An external PPS input, if the board has one |
 | `create_flash_cs_n()`, `create_flash()` | The SPI Flash of the bitstream |
 | `create_icap()`, `create_xadc()`, `create_dna()` | The FPGA utilities of the family |
+| `create_qpll()`                        | The QPLL shared by the transceivers, None without one      |
 | `create_pcie_phy()`, `configure_pcie_phy()` | The PCIe PHY and its configuration |
 | `create_rfics()` | The RFIC cores, see [RFIC core](#board-rfic) |
 | `add_io()` | The board pins outside the SoC: RF switches, filters, amplifiers |
