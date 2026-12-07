@@ -106,12 +106,19 @@ jobs:
           pip install --upgrade pip
           pip install pytest
 
+      # The clones of the LiteX setup sometimes fail on the runners with "RPC failed; curl 16 Error
+      # in the HTTP2 framing layer": clone over HTTP/1.1 and retry the clones that failed.
       - name: Run LiteX installation
         run: |
+          git config --global http.version HTTP/1.1
           mkdir repos
           pushd repos
             wget https://raw.githubusercontent.com/enjoy-digital/litex/refs/heads/master/litex_setup.py
-            python3 litex_setup.py --config=standard --init --install --user
+            for attempt in 1 2 3; do
+              python3 litex_setup.py --config=standard --init && break
+              sleep 10
+            done
+            python3 litex_setup.py --config=standard --install --user
           popd
 
       # USB3-PIPE is not part of the LiteX setup: the USB3 tests and the USB3 configuration of
