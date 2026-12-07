@@ -6,6 +6,7 @@
 # Copyright (c) 2026 Enjoy-Digital <enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
 
+import os
 import sys
 import importlib.util
 from pathlib import Path
@@ -100,3 +101,37 @@ def test_main_with_a_board_module(registry, tmp_path, monkeypatch):
     assert type(captured["board"]).__name__ == "MyBoard"
     assert captured["board"].revision       == "r02"
     assert captured["build_name"].startswith("litex_my_board_r02")
+
+@pytest.mark.parametrize("options, output_dir, csr_csv, software_dir", [
+    ([], "build", "scripts/csr.csv", None),
+    (["--output-dir=out", "--csr-csv=out/csr.csv", "--software-dir=sw"], "out", "out/csr.csv", "sw"),
+])
+def test_main_output_directories(tmp_path, monkeypatch, options, output_dir, csr_csv, software_dir):
+    """Build directory, CSR map and generated software headers: defaults and options. The default
+    software directory is the one of the package, also from another working directory."""
+    script   = load_script_module()
+    captured = {}
+
+    class FakeSoC:
+        def __init__(self, **kwargs):
+            pass
+
+    class FakeBuilder:
+        def __init__(self, soc, output_dir, csr_csv, **kwargs):
+            captured.update(output_dir=output_dir, csr_csv=csr_csv)
+            self.gateware_dir = os.path.join(output_dir, "gateware")
+
+        def build(self, build_name, run):
+            pass
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(script, "BaseSoC", FakeSoC)
+    monkeypatch.setattr(script, "Builder", FakeBuilder)
+    monkeypatch.setattr(script, "generate_litepcie_software",
+        lambda soc, dst, **kwargs: captured.update(software_dir=dst))
+    monkeypatch.setattr(sys, "argv", ["litex_m2sdr.py", "--with-pcie"] + options)
+    script.main()
+
+    assert os.path.dirname(captured["output_dir"]) == output_dir
+    assert captured["csr_csv"]      == csr_csv
+    assert captured["software_dir"] == (software_dir or str(ROOT / "litex_m2sdr" / "software"))

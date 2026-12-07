@@ -312,6 +312,10 @@ edit them by hand, and before committing them, check which build produced them.
 The software works with every bitstream whose registers are in its headers, which is why the
 register map only grows ([Register map](#soc-csr)).
 
+`--software-dir` writes them to another software directory, the one of a board package for
+example; without it they go to the software of this repository, from any working directory.
+`--output-dir` and `--csr-csv` move the build directory and the register map.
+
 `--driver` goes further: it copies the generic LitePCIe driver and tools over the software of
 the repository before writing the headers. It is a maintenance option, used to pull an update
 of LitePCIe; the software of the repository has its own changes on top of the generic one.

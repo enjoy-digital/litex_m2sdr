@@ -22,6 +22,10 @@ from litex_m2sdr.soc    import BaseSoC, get_rfic_clk_freq, get_eth_phy_kwargs
 
 from litex_m2sdr.software import generate_litepcie_software
 
+# Software directory of the package (generated headers, rescan), whatever the working directory.
+import litex_m2sdr.software
+SOFTWARE_DIR = os.path.dirname(os.path.abspath(litex_m2sdr.software.__file__))
+
 # White Rabbit Integration Loader ------------------------------------------------------------------
 
 def _iter_wr_nic_import_candidates(root_dir, wr_nic_dir=None):
@@ -91,6 +95,9 @@ def main():
     parser.add_argument("--flash-multiboot",  action="store_true",       help="Flash multiboot bitstreams.")
     parser.add_argument("--rescan",           action="store_true",       help="Execute PCIe Rescan while Loading/Flashing.")
     parser.add_argument("--driver",           action="store_true",       help="Generate PCIe driver from LitePCIe (override local version).")
+    parser.add_argument("--output-dir",       default="build",           help="Base directory of the builds (one sub-directory per build).")
+    parser.add_argument("--csr-csv",          default="scripts/csr.csv", help="CSR map (csv) of the build.")
+    parser.add_argument("--software-dir",     default=SOFTWARE_DIR,      help="Software directory receiving the generated headers (kernel/csr.h, soc.h, mem.h).")
     parser.add_argument("--without-jtagbone", action="store_true",       help="Disable JTAGBone support.")
 
     # RFIC parameters.
@@ -342,7 +349,7 @@ def main():
             r += f"_{args.toolchain}"
         return r
 
-    builder = Builder(soc, output_dir=os.path.join("build", get_build_name()), csr_csv="scripts/csr.csv")
+    builder = Builder(soc, output_dir=os.path.join(args.output_dir, get_build_name()), csr_csv=args.csr_csv)
     # Timing-closure directives. The 125 MHz sys clock is this design's critical domain: direct
     # place and route for timing and run the post-place and post-route physical-optimization
     # passes so the PCIe variants meet timing at the stock clock. Implementation-stage directives
@@ -363,7 +370,7 @@ def main():
     builder.build(build_name=get_build_name(), run=args.build, **build_kwargs)
 
     # Generate LitePCIe Driver.
-    generate_litepcie_software(soc, "litex_m2sdr/software", use_litepcie_software=args.driver)
+    generate_litepcie_software(soc, args.software_dir, use_litepcie_software=args.driver)
 
     # Reset Device.
     if args.reset:
@@ -388,7 +395,7 @@ def main():
 
     # Rescan PCIe Bus.
     if args.rescan:
-        subprocess.run("sudo sh -c 'cd litex_m2sdr/software && ./rescan.py'", shell=True)
+        subprocess.run(f"sudo sh -c 'cd {SOFTWARE_DIR} && ./rescan.py'", shell=True)
 
 if __name__ == "__main__":
     main()
