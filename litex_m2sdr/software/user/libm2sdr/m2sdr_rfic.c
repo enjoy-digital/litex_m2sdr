@@ -33,6 +33,12 @@ static unsigned m2sdr_field(uint32_t reg, unsigned offset, unsigned size)
 
 static const struct m2sdr_rfic_ops *m2sdr_rfic_backends[M2SDR_RFIC_TYPES];
 
+/* Names of the board IDs outside this repository (0x80-0xff). */
+#define M2SDR_BOARD_ID_EXTERNAL 0x80
+#define M2SDR_BOARD_IDS         0x100
+
+static const char *m2sdr_board_names[M2SDR_BOARD_IDS - M2SDR_BOARD_ID_EXTERNAL];
+
 /* RFIC type without a registered backend: the RF calls return M2SDR_ERR_UNSUPPORTED. */
 static const struct m2sdr_rfic_ops m2sdr_rfic_unsupported_ops = {
     .name = "Unknown",
@@ -139,6 +145,23 @@ const struct m2sdr_rfic_ops *m2sdr_rfic_ops_get(struct m2sdr_dev *dev)
     return dev->rfic_ops;
 }
 
+int m2sdr_board_register_name(unsigned board_id, const char *name)
+{
+    if (board_id < M2SDR_BOARD_ID_EXTERNAL || board_id >= M2SDR_BOARD_IDS)
+        return M2SDR_ERR_INVAL;
+    m2sdr_board_names[board_id - M2SDR_BOARD_ID_EXTERNAL] = name;
+    return M2SDR_ERR_OK;
+}
+
+const char *m2sdr_board_name(unsigned board_id)
+{
+    if (board_id == 0x00)
+        return "LiteX-M2SDR";
+    if (board_id < M2SDR_BOARD_ID_EXTERNAL || board_id >= M2SDR_BOARD_IDS)
+        return NULL;
+    return m2sdr_board_names[board_id - M2SDR_BOARD_ID_EXTERNAL];
+}
+
 int m2sdr_board_has_si5351(struct m2sdr_dev *dev)
 {
     if (!dev)
@@ -205,6 +228,7 @@ int m2sdr_get_rfic_info(struct m2sdr_dev *dev, struct m2sdr_rfic_info *info)
 
     info->board_id       = BOARD_FIELD(dev->board_reg, BOARD_ID);
     info->board_revision = BOARD_FIELD(dev->board_reg, REVISION);
+    info->board_name     = m2sdr_board_name(info->board_id) ? m2sdr_board_name(info->board_id) : "Unknown";
     info->index          = dev->rfic_index;
     info->stream         = dev->rfic_stream;
     info->count          = dev->rfic_count;

@@ -88,7 +88,8 @@ SoapySDRUtil --probe="driver=LiteXM2SDR,usb="
 
 The value of `usb` is what follows `usb:` in a device identifier
 ([Device identifiers](#sw-device)). On a USB3 board the hardware key that the driver reports
-ends with `-usb`.
+ends with `-usb`. On a board outside this repository, the key starts with the name of the board
+([RFIC backends](#sw-lib-rfic)), or `LiteX-M2SDR-board-` and its ID without a name.
 
 ### Device arguments {#fw-args}
 

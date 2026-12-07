@@ -333,6 +333,7 @@ struct m2sdr_rfic_info {
     unsigned sample_rate_count;
     int64_t  sample_rates[M2SDR_RFIC_SAMPLE_RATES_MAX];
     bool     rx_agc;           /* RX AGC: gain modes other than manual.                    */
+    const char *board_name;    /* m2sdr_board_name() of board_id, "Unknown" without one.   */
 };
 
 #define M2SDR_SATA_SERIAL_MAX   21
@@ -786,6 +787,9 @@ int  m2sdr_get_rfic_info(struct m2sdr_dev *dev, struct m2sdr_rfic_info *info);
  * capability board register), else 0. csr.h is a superset of all the configurations:
  * CSR_SI5351_BASE being defined does not mean that the loaded gateware has an SI5351. */
 int  m2sdr_board_has_si5351(struct m2sdr_dev *dev);
+/* Name of a capability board ID: "LiteX-M2SDR" for 0x00, the name registered with
+ * m2sdr_board_register_name() (m2sdr_rfic.h) for 0x80-0xff, else NULL. */
+const char *m2sdr_board_name(unsigned board_id);
 int  m2sdr_get_identifier(struct m2sdr_dev *dev, char *buf, size_t len);
 int  m2sdr_get_fpga_git_hash(struct m2sdr_dev *dev, uint32_t *hash);
 int  m2sdr_get_clock_info(struct m2sdr_dev *dev, struct m2sdr_clock_info *info);

@@ -1428,17 +1428,25 @@ static void info(void)
 #define BOARD_FIELD(_f) ((board >> CSR_CAPABILITY_BOARD_##_f##_OFFSET) & ((1u << CSR_CAPABILITY_BOARD_##_f##_SIZE) - 1))
             unsigned board_id  = BOARD_FIELD(BOARD_ID);
             unsigned rfic_type = BOARD_FIELD(RFIC_TYPE);
-            if (board_id == 0x00)
-                printf("  Board          : LiteX-M2SDR (revision %u)\n", BOARD_FIELD(REVISION));
+            const char *board_name = m2sdr_board_name(board_id);
+            if (board_name)
+                printf("  Board          : %s (revision %u)\n", board_name, BOARD_FIELD(REVISION));
             else
                 printf("  Board          : 0x%02x%s (revision %u)\n", board_id,
                     (board_id >= 0x80) ? ", outside this repository" : "", BOARD_FIELD(REVISION));
             if (rfic_type == 0x0)
                 printf("  RFIC           : %u x AD9361, %u-bit samples\n",
                     BOARD_FIELD(RFIC_COUNT), BOARD_FIELD(SAMPLE_BITS));
-            else
-                printf("  RFIC           : %u x type 0x%x%s, %u-bit samples\n", BOARD_FIELD(RFIC_COUNT),
-                    rfic_type, (rfic_type >= 0x8) ? " (outside this repository)" : "", BOARD_FIELD(SAMPLE_BITS));
+            else {
+                /* Name of the registered backend, else the type. */
+                struct m2sdr_rfic_info rfic_info;
+                if (m2sdr_get_rfic_info(conn, &rfic_info) == M2SDR_ERR_OK)
+                    printf("  RFIC           : %u x %s, %u-bit samples\n", BOARD_FIELD(RFIC_COUNT),
+                        rfic_info.name, BOARD_FIELD(SAMPLE_BITS));
+                else
+                    printf("  RFIC           : %u x type 0x%x%s, %u-bit samples\n", BOARD_FIELD(RFIC_COUNT),
+                        rfic_type, (rfic_type >= 0x8) ? " (outside this repository)" : "", BOARD_FIELD(SAMPLE_BITS));
+            }
             if (BOARD_FIELD(FPGA_INDEX) != 0)
                 printf("  FPGA Index     : %u\n", BOARD_FIELD(FPGA_INDEX));
 #undef BOARD_FIELD
