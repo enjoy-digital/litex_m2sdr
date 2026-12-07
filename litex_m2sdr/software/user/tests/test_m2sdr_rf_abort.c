@@ -697,6 +697,51 @@ static int test_rfic_backends(void)
     return m2sdr_rfic_register(M2SDR_RFIC_EXTERNAL, NULL);
 }
 
+static bool same_name(const char *name, const char *expected)
+{
+    return name && strcmp(name, expected) == 0;
+}
+
+/* Board names: LiteX-M2SDR built in, registered names for 0x80-0xff only, in m2sdr_get_rfic_info(). */
+static int test_board_names(void)
+{
+    static const struct call no_bring_up = { .brings_up = true };
+    struct m2sdr_rfic_info info;
+
+    if (!same_name(m2sdr_board_name(0x00), "LiteX-M2SDR") || m2sdr_board_name(0x80) != NULL ||
+        m2sdr_board_name(0x7f) != NULL)
+        return 1;
+    if (m2sdr_board_register_name(0x00, "Other") != M2SDR_ERR_INVAL ||
+        m2sdr_board_register_name(0x7f, "Other") != M2SDR_ERR_INVAL ||
+        m2sdr_board_register_name(0x100, "Other") != M2SDR_ERR_INVAL ||
+        m2sdr_board_register_name(0x80, "Example") != M2SDR_ERR_OK ||
+        m2sdr_rfic_register(M2SDR_RFIC_EXTERNAL, &fake_ops) != M2SDR_ERR_OK)
+        return 1;
+    if (!same_name(m2sdr_board_name(0x80), "Example") || m2sdr_board_name(0x81) != NULL)
+        return 1;
+
+    /* Registered board, unregistered board, LiteX-M2SDR. */
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK)
+        return 1;
+    board_reg = board_value(0x80, M2SDR_RFIC_EXTERNAL);
+    if (m2sdr_get_rfic_info(&dev, &info) != M2SDR_ERR_OK || !same_name(info.board_name, "Example"))
+        return 1;
+    m2sdr_rfic_close(&dev);
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK)
+        return 1;
+    board_reg = board_value(0x81, M2SDR_RFIC_EXTERNAL);
+    if (m2sdr_get_rfic_info(&dev, &info) != M2SDR_ERR_OK || !same_name(info.board_name, "Unknown"))
+        return 1;
+    m2sdr_rfic_close(&dev);
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK || m2sdr_get_rfic_info(&dev, &info) != M2SDR_ERR_OK ||
+        !same_name(info.board_name, "LiteX-M2SDR"))
+        return 1;
+
+    if (m2sdr_board_register_name(0x80, NULL) != M2SDR_ERR_OK || m2sdr_board_name(0x80) != NULL)
+        return 1;
+    return m2sdr_rfic_register(M2SDR_RFIC_EXTERNAL, NULL);
+}
+
 /* The SI5351 of the LiteX-M2SDR (also on gateware without the board register) is configured, a
  * board without one (external board with an AD9361) gets the AD9361 code only, from its internal
  * reference. */
@@ -755,6 +800,10 @@ int main(void)
     }
     if (test_rfic_backends() != 0) {
         fprintf(stderr, "test_rfic_backends failed\n");
+        return 1;
+    }
+    if (test_board_names() != 0) {
+        fprintf(stderr, "test_board_names failed\n");
         return 1;
     }
     free(dev.rf_init_param);
