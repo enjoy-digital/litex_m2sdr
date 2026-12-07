@@ -261,6 +261,7 @@ class BaseSoC(SoCMini):
             with_usb3         = with_usb3,
             with_white_rabbit = with_white_rabbit,
             with_gpio         = with_gpio,
+            with_rfic_oversampling = with_rfic_oversampling,
         )
 
         if pps_input in ("tp1", "tp2") and with_gpio:
@@ -525,7 +526,7 @@ class BaseSoC(SoCMini):
             # Core.
             # -----
             self.add_pcie(phy=self.pcie_phy, address_width=64, ndmas=pcie_dmas,
-                data_width=128 if with_rfic_oversampling else 64,
+                data_width=board.datapath_width(with_rfic_oversampling),
                 with_dma_buffering    = True, dma_buffering_depth=8192,
                 with_dma_loopback     = True,
                 with_dma_synchronizer = True,
@@ -828,36 +829,51 @@ class BaseSoC(SoCMini):
                 pcie_msis    = pcie_msis if with_pcie else None,
             )
 
+        # RFICs ------------------------------------------------------------------------------------
+
+        # RFIC cores of the board (see gateware/rfic_core.py), None: AD9361 below.
+        rfics = board.create_rfics(self, sys_clk_freq)
+
         # AD9361 RFIC ------------------------------------------------------------------------------
 
         with_rfic_stream_fifos = (with_eth or with_usb3) and not with_pcie
-        self.ad9361 = AD9361RFIC(
-            rfic_pads      = platform.request("ad9361_rfic"),
-            spi_pads       = platform.request("ad9361_spi"),
-            sys_clk_freq   = sys_clk_freq,
-            with_tx_fifo   = with_rfic_stream_fifos,
-            tx_fifo_depth  = 8192,
-            with_rx_fifo   = with_rfic_stream_fifos,
-            rx_fifo_depth  = 8192,
-            # Full-duplex 2T2R @ 122.88 MSPS: selects the oversampling PHY (OSERDESE2 TX +
-            # per-lane RX deskew, see gateware/ad9361/phy_oversampling.py) and the 128-bit
-            # datapath; the default build keeps the standard PHY and 64-bit datapath unchanged.
-            oversampling   = with_rfic_oversampling,
-        )
-        self.ad9361.add_prbs()
-        self.ad9361.add_agc()
-        self.ad9361.add_active_settings()
-        self.ad9361.add_stream_counters()
+        if rfics is None:
+            self.ad9361 = AD9361RFIC(
+                rfic_pads      = platform.request("ad9361_rfic"),
+                spi_pads       = platform.request("ad9361_spi"),
+                sys_clk_freq   = sys_clk_freq,
+                with_tx_fifo   = with_rfic_stream_fifos,
+                tx_fifo_depth  = 8192,
+                with_rx_fifo   = with_rfic_stream_fifos,
+                rx_fifo_depth  = 8192,
+                # Full-duplex 2T2R @ 122.88 MSPS: selects the oversampling PHY (OSERDESE2 TX +
+                # per-lane RX deskew, see gateware/ad9361/phy_oversampling.py) and the 128-bit
+                # datapath; the default build keeps the standard PHY and 64-bit datapath unchanged.
+                oversampling   = with_rfic_oversampling,
+            )
+            self.ad9361.add_prbs()
+            self.ad9361.add_agc()
+            self.ad9361.add_active_settings()
+            self.ad9361.add_stream_counters()
+            rfics = [self.ad9361]
+        else:
+            for name, core in rfics:
+                self.add_module(name=name, module=core)
+            rfics = [core for name, core in rfics]
+        if len(rfics) != 1:
+            raise ValueError("Only one RFIC core is supported.")
+        rfic       = rfics[0]
+        data_width = rfic.data_width # Sample datapath width (header, loopback, crossbar).
 
         # TX/RX Header Extracter/Inserter ----------------------------------------------------------
 
-        self.header = TXRXHeader(data_width=128 if with_rfic_oversampling else 64)
+        self.header = TXRXHeader(data_width=data_width)
         # Timed-TX gate: feed the FPGA time so the TX header extractor holds each frame until
         # its air-time (header timestamp) and drops too-late frames (see gateware/header.py).
         self.comb += self.header.tx.time.eq(self.time_gen.time)
         # TX gating of the RFIC (TDD): TXNRX on from the lead of a timed burst to the end of its
         # samples (see AD9361TXNRXAuto). Off at reset.
-        self.ad9361.add_txnrx_auto(lead=self.header.tx.lead)
+        rfic.add_tx_gating(lead=self.header.tx.lead)
         self.comb += [
             self.header.rx.header.eq(0x5aa5_5aa5_5aa5_5aa5), # Unused for now, arbitrary.
             self.header.rx.timestamp.eq(self.time_gen.time),
@@ -868,7 +884,11 @@ class BaseSoC(SoCMini):
 
         # AD9361 <-> [User Processing] <-> Loopback <-> Header.
         # ------------------------------------------------------
-        self.txrx_loopback = TXRXLoopback(data_width=128 if with_rfic_oversampling else 64, with_csr=True)
+        # Created in a local variable: Migen names the signals from the variable the module is stored
+        # in, and its tracer reads one byte of name index (STORE_ATTR beyond the 256 first names of
+        # this function would give the class name, txrxloopback_*).
+        txrx_loopback = TXRXLoopback(data_width=data_width, with_csr=True)
+        self.txrx_loopback = txrx_loopback
 
         # Header TX -> Loopback.
         self.comb += self.header.tx.source.connect(self.txrx_loopback.tx_sink)
@@ -880,8 +900,8 @@ class BaseSoC(SoCMini):
         # add_rfic_datapath()): downstream subclasses insert on-FPGA processing here, at the raw
         # RFIC sample plane.
         self.add_rfic_datapath(
-            rfic_sink   = self.ad9361.sink,              # Processed TX samples -> RFIC.
-            rfic_source = self.ad9361.source,            # RFIC RX samples -> processing.
+            rfic_sink   = rfic.sink,                     # Processed TX samples -> RFIC.
+            rfic_source = rfic.source,                   # RFIC RX samples -> processing.
             tx_source   = self.txrx_loopback.tx_source,  # Host TX samples (post Header/Gate/Loopback).
             rx_sink     = self.txrx_loopback.rx_sink,    # -> Host RX (pre Loopback/Header timestamping).
         )
@@ -892,7 +912,7 @@ class BaseSoC(SoCMini):
         # litex_m2sdr/software/user/libm2sdr/m2sdr_sata_lowlevel.h: 0=PCIe, 1=Eth, 2=SATA, 3=USB3.
         crossbar_sata_port = 2
         crossbar_usb3_port = 3
-        self.crossbar = stream.Crossbar(layout=dma_layout(128 if with_rfic_oversampling else 64), n=4, with_csr=True)
+        self.crossbar = stream.Crossbar(layout=dma_layout(data_width), n=4, with_csr=True)
 
         # TX: Comms -> Crossbar -> Header.
         # --------------------------------
@@ -929,7 +949,7 @@ class BaseSoC(SoCMini):
                     # Host writes whole buffers from the TX enable: align the TX Header FSM on it.
                     self.header.tx.reset.eq(~self.eth_tx_streamer.enable),
                     # TX header enabled: frames wait in the timed-TX gate, no FIFO priming after it.
-                    self.ad9361.tx_fifo_no_priming.eq(self.header.tx.header_enable),
+                    rfic.tx_fifo_no_priming.eq(self.header.tx.header_enable),
                 ),
             ]
         if with_sata:
@@ -943,7 +963,7 @@ class BaseSoC(SoCMini):
                 ),
                 # TX header enabled: frames wait in the timed-TX gate, no FIFO priming after it.
                 self.usb3.tx_framed.eq(self.header.tx.header_enable),
-                self.ad9361.tx_fifo_no_priming.eq(self.header.tx.header_enable &
+                rfic.tx_fifo_no_priming.eq(self.header.tx.header_enable &
                     (self.crossbar.mux.sel == crossbar_usb3_port)),
             ]
         self.comb += self.crossbar.mux.source.connect(self.header.tx.sink)
@@ -973,16 +993,18 @@ class BaseSoC(SoCMini):
         else:
             self.comb += self.header.rx.source.connect(self.crossbar.demux.sink)
         if with_pcie:
+            # Same as the TX Header FSM above: gating on the Writer enable aligns the inserted
+            # headers with the first DMA buffer on every Writer start (frames are exactly one buffer
+            # long, so a phase slip at start would persist for the whole run). Same for the RFIC RX
+            # format (AD9361 BFP8 blocks): the first DMA buffer starts with a block header.
+            rx_resets = [self.header.rx.reset]
+            if rfic.rx_format_reset is not None:
+                rx_resets += [rfic.rx_format_reset]
             self.comb += [
                 self.crossbar.demux.source0.connect(self.pcie_dma0.sink),
                 If(self.crossbar.demux.sel == 0,
-                    # Same as the TX Header FSM above: gating on the Writer enable aligns the
-                    # inserted headers with the first DMA buffer on every Writer start (frames are
-                    # exactly one buffer long, so a phase slip at start would persist for the
-                    # whole run).
-                    self.header.rx.reset.eq(~self.pcie_dma0.synchronizer.synced | ~self.pcie_dma0.writer.enable),
-                    # Same for the BFP8 blocks: the first DMA buffer starts with a block header.
-                    self.ad9361.rx_bitmode.reset.eq(~self.pcie_dma0.synchronizer.synced | ~self.pcie_dma0.writer.enable),
+                    *[rx_reset.eq(~self.pcie_dma0.synchronizer.synced | ~self.pcie_dma0.writer.enable)
+                        for rx_reset in rx_resets],
                 )
             ]
         if with_eth:
@@ -1261,12 +1283,13 @@ class BaseSoC(SoCMini):
                     "}}",
                 ]
 
-        # RFIC clock domain.
-        platform.add_period_constraint(self.ad9361.cd_rfic.clk, 1e9/platform.rfic_clk_freq)
+        # RFIC clock domain (AD9361).
+        if rfic is getattr(self, "ad9361", None):
+            platform.add_period_constraint(self.ad9361.cd_rfic.clk, 1e9/platform.rfic_clk_freq)
 
-        # Oversampling (491.52 MHz rfic_clk) timing exceptions, owned by the RFIC core/PHY;
-        # a no-op on the standard build.
-        self.ad9361.add_timing_constraints(platform)
+        # RFIC timing exceptions, owned by the RFIC core/PHY (AD9361: oversampling 491.52 MHz
+        # rfic_clk, a no-op on the standard build).
+        rfic.add_timing_constraints(platform)
 
         # Clk Measurements -------------------------------------------------------------------------
 
@@ -1275,7 +1298,7 @@ class BaseSoC(SoCMini):
             "clk0" : ClockSignal("sys"),
             "clk1" : 0 if not with_pcie else ClockSignal("pcie"),
             "clk2" : board_clks["clk2"],
-            "clk3" : self.ad9361.rfic_meas_clk,
+            "clk3" : rfic.meas_clk,
             "clk4" : board_clks["clk4"],
             "clk5" : board_clks["clk5"],
         })

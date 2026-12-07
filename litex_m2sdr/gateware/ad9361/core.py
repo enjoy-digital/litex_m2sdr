@@ -14,7 +14,8 @@ from litex.soc.interconnect.csr import *
 
 from litepcie.common import *
 
-from litex_m2sdr.gateware.gpio import GPIORXPacker, GPIOTXUnpacker
+from litex_m2sdr.gateware.gpio      import GPIORXPacker, GPIOTXUnpacker
+from litex_m2sdr.gateware.rfic_core import RFICCore
 
 from litex_m2sdr.gateware.cdc import ClockDomainCrossingRegistered
 
@@ -246,7 +247,21 @@ class AD9361TXNRXAuto(LiteXModule):
 
 # AD9361 RFIC --------------------------------------------------------------------------------------
 
-class AD9361RFIC(LiteXModule):
+class AD9361RFIC(RFICCore):
+    # RFIC Core interface (see gateware/rfic_core.py).
+    rfic_type   = 0x0 # RFIC_TYPE_AD9361.
+    sample_bits = 12
+    nchannels   = 2
+
+    @property
+    def rx_format_reset(self):
+        # BFP8/8-bit RX blocks re-aligned on the host stream start.
+        return self.rx_bitmode.reset
+
+    @property
+    def meas_clk(self):
+        return self.rfic_meas_clk
+
     def __init__(self, rfic_pads, spi_pads, sys_clk_freq,
         with_tx_fifo = False, tx_fifo_depth = 8192,
         with_rx_fifo = False, rx_fifo_depth = 8192,
@@ -711,6 +726,9 @@ class AD9361RFIC(LiteXModule):
         ]
         self.comb += If(self._txnrx_control.fields.auto, self.txnrx.eq(txnrx_auto.txnrx))
 
+
+    # RFIC Core interface: TX gating on the TXNRX pin (alias, no extra frame for the Migen names).
+    add_tx_gating = add_txnrx_auto
     def add_active_settings(self):
         # Last stream settings programmed by host software. These scratch CSRs let an independent
         # SATA control process describe and size the stream already configured by GQRX without

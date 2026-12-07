@@ -18,6 +18,9 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**RFIC Core Interface**
+- `gateware/rfic_core.py`: `RFICCore`, what BaseSoC uses of an RFIC core (TX/RX streams and their width, sample bits, TX FIFO priming, RX format reset, measured clock, TX gating, timing constraints). `AD9361RFIC` implements it. A board can give its own RFIC core (`SDRBoard.create_rfics()`, the AD9361 of BaseSoC by default); the header, loopback, crossbar and PCIe DMA widths come from the RFIC/board (`SDRBoard.datapath_width()`). RFIC oversampling is a board feature. Generated gateware unchanged.
+
 **CSR Locations**
 - Fixed CSR locations for the extra PCIe DMA channels (`pcie_dma1`-`pcie_dma3`: 57-59, `pcie_dma1` at `0x1c800`; they took the first free locations before, and shifted `pps_in`). Locations 50-56 and 60-63 reserved for the board blocks (`SDRBoard.csr_map`, checked by BaseSoC).
 - `scripts/gen_csr_superset.py` generates the committed `csr.h` as a superset of reference builds and of the previous header (`test/test_csr_superset.py`); the header gains the registers/fields of the current LiteX cores (flash SPI error, Ethernet PCS status, I2C bus error, `ad9361` TXNRX auto), and the `pcie_phy` registers take the names of the current LiteX PCIe PHY (`CSR_PCIE_PHY_LINK_STATUS_*`... instead of `CSR_PCIE_PHY_PHY_*`, same addresses, not used by the host software).
