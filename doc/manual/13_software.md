@@ -407,7 +407,9 @@ with the library headers), registered before `m2sdr_open()` with
 channel N, RFIC N / streams per RFIC and stream N % streams per RFIC (`capability_chains`).
 
 `m2sdr_get_rfic_info()` describes the RFIC of the device: type and name, channels, sample bits,
-frequency, rate, bandwidth and gain ranges, board ID and revision, RFIC index and stream.
+frequency, rate, bandwidth and gain ranges, discrete sample rates (profiles, when the RFIC has
+them), RX AGC, board ID and revision, RFIC index and stream. The SoapySDR driver builds its
+ranges from it on a backend RFIC ([SoapySDR](#fw-soapy)).
 
 ### Examples {#sw-lib-examples}
 

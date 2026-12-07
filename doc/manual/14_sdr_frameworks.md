@@ -156,6 +156,19 @@ timed TX mode.
 - Antennas: the driver exposes only the ports that the board connects. Passing another antenna
   name makes the driver fail at open.
 
+On an RFIC of a libm2sdr backend ([RFIC backends](#sw-lib-rfic)), the driver configures the RFIC
+through libm2sdr and takes its settings from `m2sdr_get_rfic_info()`:
+
+- Sample rates: the profile rates of the RFIC (else its range), one rate for TX and RX. At the
+  open, the lowest rate at or above the requested one.
+- Frequency, bandwidth and gain ranges of the RFIC; RX gains are clipped to the range. TX gain is
+  an attenuation, at its maximum at the open.
+- Gain modes only when the RFIC has an RX AGC.
+- Samples of `sample_bits` bits (16: Q15 scaling). The PCIe DMA carries all the channels of the
+  chain: RX can read some of them, TX streams them all.
+- With `bypass_init=1`, the device attaches to an RFIC brought up by another one (ex the other
+  chain of a multi-stream RFIC) and leaves its RF settings to it.
+
 ### Sensors {#fw-sensors}
 
 The driver publishes the state of the board as SoapySDR sensors, which `SoapySDRUtil --probe`

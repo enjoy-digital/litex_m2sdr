@@ -680,6 +680,29 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
     void setBandwidthUnlocked(
         const int direction,
         const double bw);
+    /* RFIC of the device (m2sdr_get_rfic_info()): AD9361 (direct AD9361 code of this driver) or
+     * an RFIC configured through a libm2sdr backend (m2sdr_rfic.h). */
+    struct m2sdr_rfic_info _rfic{};
+    bool usesRficBackend() const {
+        return _rfic.type != M2SDR_RFIC_AD9361;
+    }
+    /* Sample rates of a backend RFIC (common TX/RX rate): its profile rates, else the bounds of
+     * its range. */
+    std::vector<double> rficBackendRates() const {
+        std::vector<double> rates;
+        for (unsigned i = 0; i < _rfic.sample_rate_count && i < M2SDR_RFIC_SAMPLE_RATES_MAX; i++)
+            rates.push_back(static_cast<double>(_rfic.sample_rates[i]));
+        if (rates.empty()) {
+            rates.push_back(static_cast<double>(_rfic.sample_rate_min));
+            if (_rfic.sample_rate_max != _rfic.sample_rate_min)
+                rates.push_back(static_cast<double>(_rfic.sample_rate_max));
+        }
+        return rates;
+    }
+    void initRficBackend(bool do_init, double init_samplerate);
+    /* Backend RFIC brought up by this device (else attached, bypass_init=1: the RF settings belong
+     * to the device that brought the RFIC up, ex the other chain of a multi-stream RFIC). */
+    bool _rficBackendOwner = false;
     bool isLitePCIe() const {
         return _transport == M2SDR_TRANSPORT_KIND_LITEPCIE;
     }

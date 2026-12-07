@@ -309,6 +309,8 @@ enum m2sdr_rfic_type {
                                /* backend from m2sdr_rfic_register() (m2sdr_rfic.h).       */
 };
 
+#define M2SDR_RFIC_SAMPLE_RATES_MAX 8
+
 struct m2sdr_rfic_info {
     enum m2sdr_rfic_type type; /* RFIC type (0x8-0xf: external).                           */
     const char *name;          /* "AD9361", backend name, or "Unknown".                    */
@@ -327,6 +329,10 @@ struct m2sdr_rfic_info {
     int64_t  bandwidth_min, bandwidth_max;     /* Hz.  */
     int64_t  rx_gain_min, rx_gain_max;         /* dB.  */
     int64_t  tx_att_min, tx_att_max;           /* dB.  */
+    /* Discrete sample rates of the RFIC (ex profiles), 0: any rate of the range. */
+    unsigned sample_rate_count;
+    int64_t  sample_rates[M2SDR_RFIC_SAMPLE_RATES_MAX];
+    bool     rx_agc;           /* RX AGC: gain modes other than manual.                    */
 };
 
 #define M2SDR_SATA_SERIAL_MAX   21
