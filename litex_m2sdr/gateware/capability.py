@@ -36,7 +36,9 @@ class Capability(LiteXModule):
         # RFIC TX gating.
         txnrx_auto=False,
         # TX losses.
-        tx_loss_counters=False):
+        tx_loss_counters=False,
+        # Flash.
+        flash_image_size=0):
 
         # API Version.
         # ------------
@@ -167,3 +169,7 @@ class Capability(LiteXModule):
             CSRField("usb3_sfp", size=1, offset=5, reset=int(usb3_sfp), description="USB3 SFP index."),
             # Reserved bits.
         ], description="Board-level configuration.")
+
+        # Flash.
+        # ------
+        self._flash_image_size = CSRStatus(32, reset=flash_image_size, description="Size of a bitstream image in the SPI Flash, offset of the operational image (0: unknown).")

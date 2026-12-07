@@ -21,6 +21,9 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 **Board Time**
 - Added `time_gen.time_inc_nominal` (read-only, appended): the nominal Q8.24 increment of the time clock of the gateware. The kernel PTP clock (`adjfine`), libm2sdr RF init and SoapySDR take the nominal increment from it instead of assuming the 100 MHz time clock of the M2SDR (10 ns); a gateware with a time clock at another frequency keeps a correct time after the RF init. Older bitstreams without the register keep the 10 ns default. New `m2sdr_get_time_inc_nominal()` and `m2sdr_time_inc_for_refclk_nominal()`; `m2sdr_time_inc_for_refclk()` is unchanged.
 
+**Flash**
+- Added `capability.flash_image_size` (read-only, appended): size of a bitstream image in the SPI Flash, the offset of the operational image. `m2sdr_util flash-write` and `flash-read` take their default offset from it, and from `CONFIG_FLASH_IMAGE_SIZE` of `soc.h` with an older bitstream, so one host software build works with gateware of different flash layouts.
+
 **PCIe Resources**
 - Reduced the FPGA resources of the PCIe core: the completions of all the request tags share one block RAM and the DMA descriptor tables are in block RAM (LitePCIe `cmp_bufs_shared` and `dma_table_buffered`). In a standalone synthesis of the PCIe endpoint, this saves about 1300 LUTs and 9 block RAM tiles at x1 and x2, and about 1400 LUTs and 17 block RAM tiles at x4. It needs a LiteX and a LitePCIe that provide these options.
 

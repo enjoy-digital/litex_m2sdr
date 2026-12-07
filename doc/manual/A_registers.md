@@ -51,6 +51,7 @@ Bank `capability`.
 | `eth_config` | `0x000c` | 4 | ro | Ethernet configuration. Valid only if features.eth is set. |
 | `sata_config` | `0x0010` | 4 | ro | SATA configuration. Valid only if features.sata is set. |
 | `board_info` | `0x0014` | 6 | ro | Board-level configuration. |
+| `flash_image_` `size` | `0x0018` | 32 | ro | Size of a bitstream image in the SPI Flash, offset of the operational image (0: unknown). |
 
 Fields of `features`:
 

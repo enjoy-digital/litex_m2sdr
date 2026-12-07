@@ -1096,6 +1096,15 @@
     "offset": 20,
     "reset": null,
     "size": 6
+   },
+   {
+    "access": "ro",
+    "description": "Size of a bitstream image in the SPI Flash, offset of the operational image (0: unknown).",
+    "fields": [],
+    "name": "flash_image_size",
+    "offset": 24,
+    "reset": null,
+    "size": 32
    }
   ],
   "clk10_discipline": [
