@@ -2278,7 +2278,8 @@ static int m2sdr_apply_config_unguarded(struct m2sdr_dev *dev, const struct m2sd
      * M2SDR_REFCLK_PPM_MODE_RFIC. Derived from the frequency given to the
      * AD9361, so that the time and the sample clock stay in step. */
     if (m2sdr_reg_write(dev, CSR_TIME_GEN_TIME_INC_ADDR,
-            m2sdr_time_inc_for_refclk(cfg->refclk_freq, init_param->reference_clk_rate)) != 0)
+            m2sdr_time_inc_for_refclk_nominal(m2sdr_get_time_inc_nominal(dev),
+                cfg->refclk_freq, init_param->reference_clk_rate)) != 0)
         return m2sdr_transport_error(dev);
 #endif
     init_param->gpio_resetb                 = AD9361_GPIO_RESET_PIN;
@@ -2561,12 +2562,30 @@ int64_t m2sdr_refclk_actual_hz(int64_t refclk_freq, double ppm)
     return llround((double)refclk_freq * (1.0 + ppm * 1e-6));
 }
 
-uint32_t m2sdr_time_inc_for_refclk(int64_t refclk_freq, int64_t actual_hz)
+uint32_t m2sdr_time_inc_for_refclk_nominal(uint32_t nominal, int64_t refclk_freq, int64_t actual_hz)
 {
     if (refclk_freq <= 0 || actual_hz <= 0)
-        return M2SDR_TIME_INC_NOMINAL;
+        return nominal;
     /* A clock that runs fast has shorter periods. */
-    return (uint32_t)llround((double)M2SDR_TIME_INC_NOMINAL * (double)refclk_freq / (double)actual_hz);
+    return (uint32_t)llround((double)nominal * (double)refclk_freq / (double)actual_hz);
+}
+
+uint32_t m2sdr_time_inc_for_refclk(int64_t refclk_freq, int64_t actual_hz)
+{
+    return m2sdr_time_inc_for_refclk_nominal(M2SDR_TIME_INC_NOMINAL, refclk_freq, actual_hz);
+}
+
+uint32_t m2sdr_get_time_inc_nominal(struct m2sdr_dev *dev)
+{
+#ifdef CSR_TIME_GEN_TIME_INC_NOMINAL_ADDR
+    uint32_t nominal = 0;
+    if (dev && m2sdr_reg_read(dev, CSR_TIME_GEN_TIME_INC_NOMINAL_ADDR, &nominal) == 0 &&
+        nominal != 0 && nominal != 0xffffffffu)
+        return nominal;
+#else
+    (void)dev;
+#endif
+    return M2SDR_TIME_INC_NOMINAL;
 }
 
 /* Trim the SI5351 PLL to compensate a measured reference clock error. */

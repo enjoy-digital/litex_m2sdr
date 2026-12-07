@@ -891,6 +891,12 @@ int64_t  m2sdr_refclk_actual_hz(int64_t refclk_freq, double ppm);
  * clock, Q8.24) for a reference of nominal frequency refclk_freq that really
  * runs at actual_hz. With actual_hz == refclk_freq, the nominal increment. */
 uint32_t m2sdr_time_inc_for_refclk(int64_t refclk_freq, int64_t actual_hz);
+/* Same, from a given nominal increment (see m2sdr_get_time_inc_nominal()). */
+uint32_t m2sdr_time_inc_for_refclk_nominal(uint32_t nominal, int64_t refclk_freq, int64_t actual_hz);
+/* Nominal increment of the board time (Q8.24 ns per tick of its clock), read from the gateware: it
+ * depends on the frequency of the time clock of the board (10 ns at 100 MHz on the M2SDR). Older
+ * bitstreams without the register: the M2SDR value. */
+uint32_t m2sdr_get_time_inc_nominal(struct m2sdr_dev *dev);
 /* Last reference trim applied through the RF config or m2sdr_set_refclk_ppm(). */
 int  m2sdr_get_refclk_ppm(struct m2sdr_dev *dev, double *ppm);
 /* Glitch-free retrim window of the active clock topology in ppm, clamped to

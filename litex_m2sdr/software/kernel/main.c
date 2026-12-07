@@ -166,6 +166,7 @@ struct litepcie_device {
 	struct ptp_clock *litepcie_ptp_clock;
 	struct system_time_snapshot snapshot;
 	struct ptp_clock_info ptp_caps;
+	u32 time_inc_nominal;                         /* Nominal time increment (Q8.24 ns/tick) */
 	u64 t1_prev;
 	u64 t4_prev;
 };
@@ -2126,8 +2127,8 @@ static int litepcie_ptp_adjfine(struct ptp_clock_info *ptp, long scaled_ppm)
 		return -EBUSY;
 	}
 
-	/* Nominal step = 10 ns << 24 for the 100MHz SI5351-backed time domain. */
-	uint32_t add_nom = TIME_CONTROL_INC_NOMINAL;
+	/* Nominal step of the time domain (10 ns << 24 for the 100MHz SI5351-backed one on M2SDR). */
+	uint32_t add_nom = dev->time_inc_nominal;
 
 	/* Compute add_new = add_nom * (1 + ppb / 1e9) */
 	uint64_t add_new = div64_u64((uint64_t)add_nom * (1000000000LL + ppb), 1000000000LL);
@@ -2550,6 +2551,17 @@ static int litepcie_pci_probe(struct pci_dev *dev, const struct pci_device_id *i
 	if (IS_ERR(litepcie_dev->uart)) {
 		ret = PTR_ERR(litepcie_dev->uart);
 		goto fail2;
+	}
+#endif
+
+	/* Nominal time increment: read from the gateware (depends on the time clock of the board). */
+	litepcie_dev->time_inc_nominal = TIME_CONTROL_INC_NOMINAL;
+#ifdef CSR_TIME_GEN_TIME_INC_NOMINAL_ADDR
+	{
+		u32 time_inc_nominal = litepcie_readl(litepcie_dev, CSR_TIME_GEN_TIME_INC_NOMINAL_ADDR);
+		/* Older gateware: register absent (reads 0 or all ones), keep the M2SDR default. */
+		if ((time_inc_nominal != 0) && (time_inc_nominal != 0xffffffff))
+			litepcie_dev->time_inc_nominal = time_inc_nominal;
 	}
 #endif
 
