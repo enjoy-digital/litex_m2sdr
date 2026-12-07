@@ -90,3 +90,28 @@ def test_board_ids():
     assert get_board("m2sdr").board_id == BOARD_ID_M2SDR
     assert PCIeOnlyBoard().board_id    == BOARD_ID_EXTERNAL
     assert PCIeOnlyBoard().variant     == "other"
+
+# CSR Locations ------------------------------------------------------------------------------------
+
+def test_board_csr_locations():
+    soc_csr_map = load_soc_module().BaseSoC.csr_map
+    class Board(SDRBoard):
+        name    = "test"
+        csr_map = {"rfic0": 50, "rfic1": 51, "board": 60}
+    assert Board().check_csr_map(soc_csr_map) == Board.csr_map
+    for csr_map, message in [
+        ({"rfic0": 44},              "not a board location"),
+        ({"rfic0": 57},              "not a board location"),
+        ({"rfic0": 64},              "larger csr_address_width"),
+        ({"rfic0": 50, "rfic1": 50}, "location twice"),
+    ]:
+        Board.csr_map = csr_map
+        with pytest.raises(ValueError, match=message):
+            Board().check_csr_map(soc_csr_map)
+
+def test_extra_pcie_dmas_have_fixed_locations(tmp_path):
+    from litex.soc.integration.builder import Builder
+    soc = load_soc_module().BaseSoC(with_pcie=True, pcie_lanes=4, pcie_dmas=2)
+    Builder(soc, output_dir=str(tmp_path / "build"), compile_software=False).build(run=False)
+    assert soc.csr.locs["pcie_dma1"] == 57
+    assert soc.csr.locs["pps_in"]    == 42
