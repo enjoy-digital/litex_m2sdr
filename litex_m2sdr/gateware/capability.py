@@ -40,7 +40,10 @@ class Capability(LiteXModule):
         # Flash.
         flash_image_size=0,
         # Board identification (see litex_m2sdr/boards/base.py).
-        board_id=0, board_revision=0, rfic_type=0, rfic_count=1, fpga_index=0, sample_bits=12):
+        board_id=0, board_revision=0, rfic_type=0, rfic_count=1, fpga_index=0, sample_bits=12,
+        rfic_streams=1,
+        # PCIe DMAs.
+        pcie_dmas=1):
 
         # API Version.
         # ------------
@@ -106,6 +109,8 @@ class Capability(LiteXModule):
                 ("``0``", "PTM disabled or not present."),
                 ("``1``", "PTM enabled."),
             ], description="PCIe Precision Time Measurement (PTM) enable status."),
+            CSRField("dmas", size=2, offset=5, reset=(pcie_dmas - 1) if pcie_enabled else 0,
+                description="Number of PCIe DMA channels minus one (DMA n: MSIs 2n/2n+1, SATA MSIs after the DMAs)."),
             # Reserved bits.
         ], description="PCIe configuration. Valid only if features.pcie is set.")
 
@@ -194,3 +199,12 @@ class Capability(LiteXModule):
             CSRField("fpga_index",  size=2, offset=24, reset=fpga_index,  description="FPGA index on multi-FPGA boards (0: main FPGA)."),
             CSRField("sample_bits", size=5, offset=26, reset=sample_bits, description="RFIC sample resolution in bits (12: AD9361)."),
         ], description="Board identification.")
+
+        # Chains.
+        # -------
+        self._chains = CSRStatus(32, fields=[
+            CSRField("count",        size=4, offset=0, reset=rfic_count*rfic_streams,
+                description="Number of TX/RX datapath chains (chain k: header{k}, txrx_loopback{k}, PCIe DMA k)."),
+            CSRField("rfic_streams", size=4, offset=4, reset=rfic_streams,
+                description="Chains per RFIC (chain k: RFIC k / rfic_streams, stream k % rfic_streams)."),
+        ], description="TX/RX datapath chains.")

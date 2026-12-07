@@ -18,6 +18,12 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**Multi-Chain Datapaths**
+- An RFIC core can have several stream ports (`RFICStreamPort`, `RFICCore.ports`) and a board several RFIC cores: BaseSoC builds one datapath chain per port, chain k>=1 with `header{k}`, `txrx_loopback{k}` and PCIe DMA k (`add_rfic_chains()`, `--pcie-dmas` raised to the chain count, `SDRBoard.rfic_streams`/`chain_count`).
+- Capability: `pcie_config.dmas` (DMA channels minus one) and the `chains` register (chain count, chains per RFIC), appended; both read 0 (one DMA, one chain) on the previous gateware. `m2sdr_util info` prints them.
+- Kernel driver: DMA channel count from `capability.pcie_config.dmas` (up to 4, `DMA_CHANNELS` of `soc.h` on the previous gateware), DMA/SATA MSI numbers from the channel count, `LITEPCIE_IOCTL_CHAN_INFO` (DMA channel of a device node). `csr.h` defines `pcie_dma1`-`pcie_dma3` (4-DMA reference build).
+- LiteX-M2SDR gateware: only the two capability fields change (constants).
+
 **RFIC Core Interface**
 - `gateware/rfic_core.py`: `RFICCore`, what BaseSoC uses of an RFIC core (TX/RX streams and their width, sample bits, TX FIFO priming, RX format reset, measured clock, TX gating, timing constraints). `AD9361RFIC` implements it. A board can give its own RFIC core (`SDRBoard.create_rfics()`, the AD9361 of BaseSoC by default); the header, loopback, crossbar and PCIe DMA widths come from the RFIC/board (`SDRBoard.datapath_width()`). RFIC oversampling is a board feature. Generated gateware unchanged.
 

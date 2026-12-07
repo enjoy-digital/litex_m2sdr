@@ -1429,6 +1429,14 @@ static void info(void)
             if (BOARD_FIELD(FPGA_INDEX) != 0)
                 printf("  FPGA Index     : %u\n", BOARD_FIELD(FPGA_INDEX));
 #undef BOARD_FIELD
+#ifdef CSR_CAPABILITY_CHAINS_ADDR
+            /* Chains register (reads 0 on gateware without it: one chain). */
+            uint32_t chains = m2sdr_read32(conn, CSR_CAPABILITY_CHAINS_ADDR);
+            unsigned chain_count = (chains >> CSR_CAPABILITY_CHAINS_COUNT_OFFSET) & ((1u << CSR_CAPABILITY_CHAINS_COUNT_SIZE) - 1);
+            if (chains != 0xffffffffu && chain_count > 1)
+                printf("  Chains         : %u (%u per RFIC)\n", chain_count,
+                    (chains >> CSR_CAPABILITY_CHAINS_RFIC_STREAMS_OFFSET) & ((1u << CSR_CAPABILITY_CHAINS_RFIC_STREAMS_SIZE) - 1));
+#endif
         }
 #endif
         printf("  Variant        : %s\n", variant_name);
@@ -1460,6 +1468,11 @@ static void info(void)
         printf("  PCIe Speed     : %s\n", pcie_speed_str[pcie_speed]);
         printf("  PCIe Lanes     : %s\n", pcie_lanes_str[pcie_lanes]);
         printf("  PCIe PTM       : %s\n", pcie_ptm ? "Enabled" : "Disabled");
+#ifdef CSR_CAPABILITY_PCIE_CONFIG_DMAS_OFFSET
+        /* DMA channels minus one (0 on gateware without the field: one channel). */
+        int pcie_dmas = 1 + ((caps.pcie_config >> CSR_CAPABILITY_PCIE_CONFIG_DMAS_OFFSET) & ((1 << CSR_CAPABILITY_PCIE_CONFIG_DMAS_SIZE) - 1));
+        printf("  PCIe DMAs      : %d\n", pcie_dmas);
+#endif
     }
 
     if (eth_enabled) {

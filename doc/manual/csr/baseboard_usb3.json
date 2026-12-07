@@ -920,12 +920,20 @@
         "PTM enabled."
        ]
       ]
+     },
+     {
+      "description": "Number of PCIe DMA channels minus one (DMA n: MSIs 2n/2n+1, SATA MSIs after the DMAs).",
+      "name": "dmas",
+      "offset": 5,
+      "reset": 0,
+      "size": 2,
+      "values": []
      }
     ],
     "name": "pcie_config",
     "offset": 8,
     "reset": null,
-    "size": 5
+    "size": 7
    },
    {
     "access": "ro",
@@ -1189,6 +1197,32 @@
     "offset": 28,
     "reset": null,
     "size": 31
+   },
+   {
+    "access": "ro",
+    "description": "TX/RX datapath chains.",
+    "fields": [
+     {
+      "description": "Number of TX/RX datapath chains (chain k: header{k}, txrx_loopback{k}, PCIe DMA k).",
+      "name": "count",
+      "offset": 0,
+      "reset": 1,
+      "size": 4,
+      "values": []
+     },
+     {
+      "description": "Chains per RFIC (chain k: RFIC k / rfic_streams, stream k % rfic_streams).",
+      "name": "rfic_streams",
+      "offset": 4,
+      "reset": 1,
+      "size": 4,
+      "values": []
+     }
+    ],
+    "name": "chains",
+    "offset": 32,
+    "reset": null,
+    "size": 8
    }
   ],
   "clk10_discipline": [

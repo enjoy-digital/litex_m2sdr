@@ -84,9 +84,15 @@ class SDRBoard:
     csr_map           = {}
 
     # RFIC.
-    rfic_type   = RFIC_TYPE_AD9361
-    rfic_count  = 1
-    sample_bits = 12               # Significant bits of the SC16 samples.
+    rfic_type    = RFIC_TYPE_AD9361
+    rfic_count   = 1
+    rfic_streams = 1               # TX/RX chains per RFIC (2T2R streams of a 4T4R RFIC...).
+    sample_bits  = 12              # Significant bits of the SC16 samples.
+
+    @property
+    def chain_count(self):
+        """TX/RX datapath chains (one PCIe DMA channel each)."""
+        return self.rfic_count*self.rfic_streams
 
     def __del__(self):
         # Migen's tracer skips the objects with a __del__ method when it names signals from the

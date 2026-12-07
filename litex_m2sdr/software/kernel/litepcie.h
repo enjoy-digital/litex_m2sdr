@@ -102,6 +102,13 @@ struct litepcie_ioctl_sata_dma {
 	uint32_t reserved;    /* Reserved for future use, must be 0.                 */
 };
 
+/* DMA channel of the device node (/dev/m2sdrN): one channel per RFIC chain. */
+struct litepcie_ioctl_chan_info {
+	uint32_t index;    /* Out: DMA channel of this device node.     */
+	uint32_t channels; /* Out: number of DMA channels of the board. */
+	uint32_t reserved[6];
+};
+
 #define LITEPCIE_IOCTL 'S'
 
 #define LITEPCIE_IOCTL_REG               _IOWR(LITEPCIE_IOCTL,  0, struct litepcie_ioctl_reg)
@@ -115,5 +122,6 @@ struct litepcie_ioctl_sata_dma {
 #define LITEPCIE_IOCTL_MMAP_DMA_READER_UPDATE    _IOW(LITEPCIE_IOCTL,  27, struct litepcie_ioctl_mmap_dma_update)
 #define LITEPCIE_IOCTL_SATA_DMA                  _IOWR(LITEPCIE_IOCTL, 28, struct litepcie_ioctl_sata_dma)
 #define LITEPCIE_IOCTL_DMA_STATS                 _IOWR(LITEPCIE_IOCTL, 29, struct litepcie_ioctl_dma_stats)
+#define LITEPCIE_IOCTL_CHAN_INFO                 _IOR(LITEPCIE_IOCTL,  30, struct litepcie_ioctl_chan_info)
 
 #endif /* _LINUX_LITEPCIE_H */

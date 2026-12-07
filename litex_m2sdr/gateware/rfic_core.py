@@ -6,8 +6,11 @@
 
 """RFIC core interface: what BaseSoC uses of an RFIC core (AD9361RFIC, or the RFIC of a board).
 
-BaseSoC connects the RFIC core to the TX/RX header, the host loopback and the crossbar to the host
-links (PCIe/Ethernet/SATA/USB3), through the add_rfic_datapath() extension hook.
+BaseSoC builds one datapath chain per stream port of the RFIC cores (``ports``: the core itself by
+default, several RFICStreamPort for a core with several 2T2R streams, ex a 4T4R RFIC), each with its
+TX/RX header, host loopback and DMA: chain 0 is the historical one (crossbar to PCIe/Ethernet/SATA/
+USB3, through the add_rfic_datapath() extension hook), chains k>=1 use header{k}/txrx_loopback{k}
+and PCIe DMA k.
 
 Streams (sys clock domain, ``dma_layout(data_width)``):
 - ``sink``   : TX samples to the RFIC.
@@ -31,6 +34,10 @@ Methods:
 from migen import *
 
 from litex.gen import *
+
+from litex.soc.interconnect import stream
+
+from litepcie.common import dma_layout
 
 # RFIC Core ----------------------------------------------------------------------------------------
 
@@ -57,3 +64,34 @@ class RFICCore(LiteXModule):
 
     def add_timing_constraints(self, platform):
         pass
+
+    @property
+    def ports(self):
+        """Stream ports of the core, one datapath chain each (default: the core itself)."""
+        return [self]
+
+# RFIC Stream Port ---------------------------------------------------------------------------------
+
+class RFICStreamPort(LiteXModule):
+    """One 2T2R stream of a multi-stream RFIC core (one datapath chain), same interface as RFICCore
+    for the chain (sink/source in sys, tx_fifo_no_priming, add_tx_gating)."""
+    def __init__(self, data_width=128):
+        self.sink   = stream.Endpoint(dma_layout(data_width)) # TX samples (sys).
+        self.source = stream.Endpoint(dma_layout(data_width)) # RX samples (sys).
+        self.tx_fifo_no_priming = Signal()
+        self.tx_gating_lead     = None # TX gating lead of the chain header (see add_tx_gating).
+
+    @property
+    def data_width(self):
+        return len(self.sink.data)
+
+    @property
+    def rx_format_reset(self):
+        return None
+
+    @property
+    def ports(self):
+        return [self]
+
+    def add_tx_gating(self, lead):
+        self.tx_gating_lead = lead
