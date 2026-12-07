@@ -76,7 +76,7 @@ BANKS = [
     ("eth_rx_streamer",      "Ethernet RX streamer (LiteEth)",    "LiteEthStream2UDPTX",   "liteeth/frontend/stream.py"),
     ("eth_tx_streamer",      "Ethernet TX streamer (LiteEth)",    "LiteEthUDP2StreamRX",   "liteeth/frontend/stream.py"),
     ("eth_tx_status",        "Ethernet TX status",                "UDPTXStatus",           "litex_m2sdr/gateware/udp.py"),
-    ("eth_rx_mode",          "Ethernet RX mode",                  "BaseSoC",               "litex_m2sdr.py"),
+    ("eth_rx_mode",          "Ethernet RX mode",                  "BaseSoC",               "litex_m2sdr/soc.py"),
     ("vrt_streamer",         "VRT streamer",                      "VRTSignalPacketStreamer", "litex_m2sdr/gateware/vrt.py"),
     ("eth_ptp",              "Ethernet PTP (LiteEth)",            "LiteEthPTP",            "liteeth/core/ptp.py"),
     ("ptp_discipline",       "PTP board time discipline",         "PTPTimeDiscipline",     "litex_m2sdr/gateware/ptp_discipline.py"),
@@ -89,7 +89,7 @@ BANKS = [
     ("sata_mem2sector",      "SATA memory to sectors",            "M2SDRLiteSATAMem2SectorDMA", "litex_m2sdr/gateware/sata.py"),
     ("sata_rx_streamer",     "SATA RX streamer",                  "M2SDRLiteSATAStream2Sectors", "litex_m2sdr/gateware/sata.py"),
     ("sata_tx_streamer",     "SATA TX streamer",                  "M2SDRLiteSATASectors2Stream", "litex_m2sdr/gateware/sata.py"),
-    ("sata_streamer_control", "SATA streamer control",            "BaseSoC",               "litex_m2sdr.py"),
+    ("sata_streamer_control", "SATA streamer control",            "BaseSoC",               "litex_m2sdr/soc.py"),
     # USB3.
     ("usb3",                 "USB3 host link",                    "USB3",                  "litex_m2sdr/gateware/usb3.py"),
     # Debug.
@@ -281,7 +281,7 @@ INTRO = ["This appendix lists the registers of the LiteX-M2SDR gateware, bank by
          "need the external `litex_wr_nic` package.",
          "",
          "Offsets are in bytes from the base of the bank. The banks named in `BaseSoC.csr_map`",
-         "(`litex_m2sdr.py`) keep the same base address in every build ([The SoC](#soc)); LiteX",
+         "(`litex_m2sdr/soc.py`) keep the same base address in every build ([The SoC](#soc)); LiteX",
          "places the others. The addresses are in the `csr.csv` and `csr.h` of a build."]
 USAGE = ["",
          "The utilities and the library use these names through the generated `csr.h`, and the",

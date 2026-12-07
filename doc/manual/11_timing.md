@@ -333,7 +333,7 @@ RestartSec=2
 WantedBy=multi-user.target
 ```
 
-In the code: the PTM section of `BaseSoC` in `litex_m2sdr.py`, the PTP clock functions of
+In the code: the PTM section of `BaseSoC` in `litex_m2sdr/soc.py`, the PTP clock functions of
 `litex_m2sdr/software/kernel/main.c` and `scripts/m2sdr_pcie_time_sync.py`. `test/test_soc_ptm.py`
 elaborates the PTM SoC and `test/test_pcie_time_sync_script.py` covers the helper.
 

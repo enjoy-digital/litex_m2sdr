@@ -18,6 +18,10 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**SoC Module And External Boards**
+- `BaseSoC` (and `get_rfic_clk_freq()`, `get_eth_phy_kwargs()`) moved to `litex_m2sdr/soc.py`; `litex_m2sdr.py` is the command line and still exports them. Generated gateware unchanged.
+- Board registry open to other packages: `litex_m2sdr.boards.register_board(name, SDRBoard subclass)`, `litex_m2sdr.py --board-module=<module or .py file>` (repeatable) and `--revision` (`SDRBoard(revision=...)`, in the build name).
+
 **SoapySDR On Backend RFICs**
 - SoapySDR configures the RFICs of the libm2sdr backends through libm2sdr: sample rates (profile rates or range), frequency/bandwidth/gain ranges and gain modes from `m2sdr_get_rfic_info()`, RX gains clipped, `sample_bits` samples (Q15 for 16-bit), RX of some channels of the chain, attach with `bypass_init=1`. LiteX-M2SDR (AD9361): unchanged.
 - `m2sdr_rfic_info`: discrete sample rates (`sample_rates`, `sample_rate_count`) and `rx_agc`.

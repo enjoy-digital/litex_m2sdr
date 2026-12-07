@@ -151,6 +151,7 @@ class M2SDRBoard(SDRBoard):
 
     def __init__(self, variant="m2"):
         assert variant in ["m2", "baseboard", "rpi5hat"]
+        SDRBoard.__init__(self)
         self.variant = variant
 
     def ident(self):

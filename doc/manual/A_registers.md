@@ -16,7 +16,7 @@ add the registers of the White Rabbit core, which this appendix does not list: t
 need the external `litex_wr_nic` package.
 
 Offsets are in bytes from the base of the bank. The banks named in `BaseSoC.csr_map`
-(`litex_m2sdr.py`) keep the same base address in every build ([The SoC](#soc)); LiteX
+(`litex_m2sdr/soc.py`) keep the same base address in every build ([The SoC](#soc)); LiteX
 places the others. The addresses are in the `csr.csv` and `csr.h` of a build.
 
 | Configuration | Target and options |
@@ -910,7 +910,7 @@ Bank `eth_tx_status`.
 
 ## Ethernet RX mode {#reg-eth-rx-mode}
 
-Defined by `BaseSoC` (litex_m2sdr.py).
+Defined by `BaseSoC` (`litex_m2sdr/soc.py`).
 
 Present with `--with-eth-vrt`. The shipped software does not write this register: the
 VRT route is selected by hand ([VRT streaming](#flow-eth-vrt)).
@@ -1172,7 +1172,7 @@ Bank `sata_tx_streamer`.
 
 ## SATA streamer control {#reg-sata-streamer-control}
 
-Defined by `BaseSoC` (litex_m2sdr.py).
+Defined by `BaseSoC` (`litex_m2sdr/soc.py`).
 
 Register of the top-level `main` bank of the SoC.
 

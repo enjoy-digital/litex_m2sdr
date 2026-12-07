@@ -150,7 +150,7 @@ would drive the reset of the same PLL, and 2500BASE-X or 5GBASE-R set a line rat
 Rabbit cannot use. The script refuses the pair, whatever the SFP cages.
 
 In the code: the shared PLL is in `litex_m2sdr/gateware/qpll.py`, and the reference clocks are
-created by `CRG` in `litex_m2sdr.py`.
+created by `CRG` in `litex_m2sdr/boards/m2sdr.py`.
 
 ## PCIe {#links-pcie}
 
@@ -231,7 +231,7 @@ declares the generated clocks on its output, declares the two as exclusive for x
 cuts the paths between the system clock and the PHY clocks, which only meet in clock domain
 crossings (`add_s7_pcie_timing_constraints`).
 
-In the code: the PCIe section of the SoC in `litex_m2sdr.py`; the workaround, the bridge and the
+In the code: the PCIe section of the SoC in `litex_m2sdr/soc.py`; the workaround, the bridge and the
 constraints are in `litex_m2sdr/gateware/pcie.py`. Time synchronisation over PCIe is described
 in [PCIe PTM](#timing-ptm).
 
@@ -599,7 +599,7 @@ It does not abort a command either. On a bitstream without the `stop` registers,
 With PCIe, each of the four engines raises an interrupt at the end of a transfer, successful or
 not.
 
-In the code: the SATA section of the SoC in `litex_m2sdr.py` and `litex_m2sdr/gateware/sata.py`.
+In the code: the SATA section of the SoC in `litex_m2sdr/soc.py` and `litex_m2sdr/gateware/sata.py`.
 The recipes
 with `m2sdr_sata` and its catalog are in [Workflows](#workflows); the measured rates are in
 [Performance](#performance).

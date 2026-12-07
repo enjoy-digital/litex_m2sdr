@@ -94,6 +94,9 @@ class SDRBoard:
         """TX/RX datapath chains (one PCIe DMA channel each)."""
         return self.rfic_count*self.rfic_streams
 
+    def __init__(self, revision=None):
+        self.revision = revision # Board revision (--revision), board specific.
+
     def __del__(self):
         # Migen's tracer skips the objects with a __del__ method when it names signals from the
         # stack (migen/fhdl/tracer.py, trace_back): the frames of the board methods then do not add
@@ -106,7 +109,10 @@ class SDRBoard:
         return f"LiteX-M2SDR SoC / {self.name} board"
 
     def build_name(self):
-        return f"litex_{self.name}"
+        r = f"litex_{self.name}"
+        if self.revision is not None:
+            r += f"_{self.revision}"
+        return r.replace("-", "_") # Build name is the Verilog top module name.
 
     # Checks ---------------------------------------------------------------------------------------
 

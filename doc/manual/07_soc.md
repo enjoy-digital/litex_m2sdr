@@ -19,7 +19,7 @@ links in [Host links](#host-links) and the clock discipline in [Timing](#timing)
 
 | Item               | Value                                                                  |
 |---------------------------------|---------------------------------------------------------------------------------------------------------------------|
-| Target script      | `litex_m2sdr.py`, class `BaseSoC`                                      |
+| Target script      | `litex_m2sdr.py` (command line), class `BaseSoC` in `litex_m2sdr/soc.py` |
 | Platform           | `litex_m2sdr_platform.py`, XC7A200T in SBG484 package, speed grade -3  |
 | SoC type           | `SoCMini`: no CPU, registers driven by the host bridges                |
 | Variants           | `m2` (M.2 slot) and `baseboard` (LiteX Acorn Baseboard Mini)           |
