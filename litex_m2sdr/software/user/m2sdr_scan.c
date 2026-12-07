@@ -4193,16 +4193,18 @@ static bool m2sdr_rfic_init(struct scan_state *s)
     void *conn = scan_get_conn();
 
 #ifdef CSR_SI5351_BASE
-    m2sdr_reg_write(g_dev, CSR_SI5351_CONTROL_ADDR,
-        SI5351B_VERSION * (1 << CSR_SI5351_CONTROL_VERSION_OFFSET));
-    if (s->refclk_hz == 40000000)
-        m2sdr_si5351_i2c_config(conn, SI5351_I2C_ADDR,
-            si5351_xo_40m_config,
-            sizeof(si5351_xo_40m_config) / sizeof(si5351_xo_40m_config[0]));
-    else
-        m2sdr_si5351_i2c_config(conn, SI5351_I2C_ADDR,
-            si5351_xo_38p4m_config,
-            sizeof(si5351_xo_38p4m_config) / sizeof(si5351_xo_38p4m_config[0]));
+    if (m2sdr_board_has_si5351(g_dev)) {
+        m2sdr_reg_write(g_dev, CSR_SI5351_CONTROL_ADDR,
+            SI5351B_VERSION * (1 << CSR_SI5351_CONTROL_VERSION_OFFSET));
+        if (s->refclk_hz == 40000000)
+            m2sdr_si5351_i2c_config(conn, SI5351_I2C_ADDR,
+                si5351_xo_40m_config,
+                sizeof(si5351_xo_40m_config) / sizeof(si5351_xo_40m_config[0]));
+        else
+            m2sdr_si5351_i2c_config(conn, SI5351_I2C_ADDR,
+                si5351_xo_38p4m_config,
+                sizeof(si5351_xo_38p4m_config) / sizeof(si5351_xo_38p4m_config[0]));
+    }
 #endif
 
     m2sdr_ad9361_spi_init(conn, 1);

@@ -18,6 +18,9 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**SI5351 Only When Present**
+- libm2sdr, `m2sdr_util`, `m2sdr_scan` and SoapySDR configure the SI5351 only on the LiteX-M2SDR (board ID `0x00` of the capability board register, also on the gateware without it): `m2sdr_board_has_si5351()`. Boards without SI5351: `internal` clock source only, `refclk_ppm` and the SI5351 commands unsupported.
+
 **libm2sdr RFIC Backends**
 - The RF API dispatches to an RFIC backend selected from the capability board register: AD9361 code for the RFIC type `0x0` (and the gateware without the register, unchanged), the backend registered with `m2sdr_rfic_register()` for the types `0x8`-`0xf` (`libm2sdr/m2sdr_rfic.h`, installed), `M2SDR_ERR_UNSUPPORTED` without one. Backends get the RFIC/stream of the device from the PCIe DMA channel of the node (`LITEPCIE_IOCTL_CHAN_INFO`) and the `chains` register.
 - `m2sdr_get_rfic_info()`: RFIC type/name, channels, sample bits, ranges, board ID/revision, RFIC index/stream.

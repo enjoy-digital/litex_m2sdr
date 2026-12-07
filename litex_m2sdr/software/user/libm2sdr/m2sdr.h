@@ -776,6 +776,10 @@ int  m2sdr_get_device_info(struct m2sdr_dev *dev, struct m2sdr_devinfo *info);
 int  m2sdr_get_capabilities(struct m2sdr_dev *dev, struct m2sdr_capabilities *caps);
 /* RFIC of the device: type, ranges, board and chain (AD9361 values on older gateware). */
 int  m2sdr_get_rfic_info(struct m2sdr_dev *dev, struct m2sdr_rfic_info *info);
+/* 1 when the board has the SI5351 clock generator of the LiteX-M2SDR (also on gateware without the
+ * capability board register), else 0. csr.h is a superset of all the configurations:
+ * CSR_SI5351_BASE being defined does not mean that the loaded gateware has an SI5351. */
+int  m2sdr_board_has_si5351(struct m2sdr_dev *dev);
 int  m2sdr_get_identifier(struct m2sdr_dev *dev, char *buf, size_t len);
 int  m2sdr_get_fpga_git_hash(struct m2sdr_dev *dev, uint32_t *hash);
 int  m2sdr_get_clock_info(struct m2sdr_dev *dev, struct m2sdr_clock_info *info);

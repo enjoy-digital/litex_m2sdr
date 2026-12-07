@@ -843,9 +843,22 @@ static void ptp_clock10_config(const char *field, const char *value)
 
 #ifdef CSR_SI5351_BASE
 
-static void test_si5351_init(void)
+/* Device of the SI5351 commands: exits when the board has no SI5351. */
+static struct m2sdr_dev *m2sdr_open_si5351_dev(void)
 {
     struct m2sdr_dev *conn = m2sdr_open_dev();
+
+    if (!m2sdr_board_has_si5351(conn)) {
+        fprintf(stderr, "This board has no SI5351.\n");
+        m2sdr_close_dev(conn);
+        exit(1);
+    }
+    return conn;
+}
+
+static void test_si5351_init(void)
+{
+    struct m2sdr_dev *conn = m2sdr_open_si5351_dev();
     void *handle = m2sdr_get_handle(conn);
 
     printf("\e[1m[> SI5351 Init...\e[0m\n");
@@ -860,7 +873,7 @@ static void test_si5351_dump(void)
     uint8_t value;
     int i;
 
-    struct m2sdr_dev *conn = m2sdr_open_dev();
+    struct m2sdr_dev *conn = m2sdr_open_si5351_dev();
     void *handle = m2sdr_get_handle(conn);
 
     printf("\e[1m[> SI5351 Registers Dump:\e[0m\n");
@@ -880,7 +893,7 @@ static void test_si5351_dump(void)
 
 static void test_si5351_write(uint8_t reg, uint8_t value)
 {
-    struct m2sdr_dev *conn = m2sdr_open_dev();
+    struct m2sdr_dev *conn = m2sdr_open_si5351_dev();
     void *handle = m2sdr_get_handle(conn);
 
     if (m2sdr_si5351_i2c_write(handle, SI5351_I2C_ADDR, reg, &value, 1)) {
@@ -896,7 +909,7 @@ static void test_si5351_read(uint8_t reg)
 {
     uint8_t value;
 
-    struct m2sdr_dev *conn = m2sdr_open_dev();
+    struct m2sdr_dev *conn = m2sdr_open_si5351_dev();
     void *handle = m2sdr_get_handle(conn);
 
     if (m2sdr_si5351_i2c_read(handle, SI5351_I2C_ADDR, reg, &value, 1, true)) {
@@ -1562,38 +1575,40 @@ static void info(void)
     printf("\n");
 
 #ifdef CSR_SI5351_BASE
-    printf("\e[1m[> SI5351 Info:\e[0m\n");
-    printf("---------------\n");
-    if (m2sdr_si5351_i2c_check_litei2c(handle)) {
-        bool si5351_present = m2sdr_si5351_i2c_poll(handle, SI5351_I2C_ADDR);
-        printf("SI5351 Presence  : %s\n", si5351_present ? "Yes" : "No");
-        if (si5351_present) {
-            uint8_t status;
-            uint32_t control = m2sdr_read32(conn, CSR_SI5351_CONTROL_ADDR);
-            bool si5351c = ((control >> CSR_SI5351_CONTROL_VERSION_OFFSET) & ((1u << CSR_SI5351_CONTROL_VERSION_SIZE) - 1u)) != 0;
-            bool clkin_ufl = ((control >> CSR_SI5351_CONTROL_CLKIN_SRC_OFFSET) & ((1u << CSR_SI5351_CONTROL_CLKIN_SRC_SIZE) - 1u)) != 0;
-            const char *configured_mode = si5351c ? (clkin_ufl ? "SI5351C / 10MHz from uFL" : "SI5351C / 10MHz from FPGA") : "SI5351B / internal XO";
+    if (m2sdr_board_has_si5351(conn)) {
+        printf("\e[1m[> SI5351 Info:\e[0m\n");
+        printf("---------------\n");
+        if (m2sdr_si5351_i2c_check_litei2c(handle)) {
+            bool si5351_present = m2sdr_si5351_i2c_poll(handle, SI5351_I2C_ADDR);
+            printf("SI5351 Presence  : %s\n", si5351_present ? "Yes" : "No");
+            if (si5351_present) {
+                uint8_t status;
+                uint32_t control = m2sdr_read32(conn, CSR_SI5351_CONTROL_ADDR);
+                bool si5351c = ((control >> CSR_SI5351_CONTROL_VERSION_OFFSET) & ((1u << CSR_SI5351_CONTROL_VERSION_SIZE) - 1u)) != 0;
+                bool clkin_ufl = ((control >> CSR_SI5351_CONTROL_CLKIN_SRC_OFFSET) & ((1u << CSR_SI5351_CONTROL_CLKIN_SRC_SIZE) - 1u)) != 0;
+                const char *configured_mode = si5351c ? (clkin_ufl ? "SI5351C / 10MHz from uFL" : "SI5351C / 10MHz from FPGA") : "SI5351B / internal XO";
 
-            printf("Configured Mode  : %s\n", configured_mode);
+                printf("Configured Mode  : %s\n", configured_mode);
 
-            m2sdr_si5351_i2c_read(handle, SI5351_I2C_ADDR, 0x00, &status, 1, true);
-            printf("Device Status    : 0x%02x\n", status);
-            printf("  SYS_INIT       : %s\n", (status & 0x80) ? "Initializing"   : "Ready");
-            printf("  LOL_B          : %s\n", (status & 0x40) ? "Unlocked"       : "Locked");
-            printf("  LOL_A          : %s\n", (status & 0x20) ? "Unlocked"       : "Locked");
-            printf("  LOS            : %s\n", (status & 0x10) ? "Loss of Signal" : "Valid Signal");
-            printf("  REVID          : 0x%01x\n", status & 0x03);
+                m2sdr_si5351_i2c_read(handle, SI5351_I2C_ADDR, 0x00, &status, 1, true);
+                printf("Device Status    : 0x%02x\n", status);
+                printf("  SYS_INIT       : %s\n", (status & 0x80) ? "Initializing"   : "Ready");
+                printf("  LOL_B          : %s\n", (status & 0x40) ? "Unlocked"       : "Locked");
+                printf("  LOL_A          : %s\n", (status & 0x20) ? "Unlocked"       : "Locked");
+                printf("  LOS            : %s\n", (status & 0x10) ? "Loss of Signal" : "Valid Signal");
+                printf("  REVID          : 0x%01x\n", status & 0x03);
 
-            uint8_t rev;
-            m2sdr_si5351_i2c_read(handle, SI5351_I2C_ADDR, 0x0F, &rev, 1, true);
-            printf("PLL Input Source : 0x%02x\n", rev);
-            printf("  PLLB_SRC       : %s\n", (rev & 0x08) ? "CLKIN" : "XTAL");
-            printf("  PLLA_SRC       : %s\n", (rev & 0x04) ? "CLKIN" : "XTAL");
+                uint8_t rev;
+                m2sdr_si5351_i2c_read(handle, SI5351_I2C_ADDR, 0x0F, &rev, 1, true);
+                printf("PLL Input Source : 0x%02x\n", rev);
+                printf("  PLLB_SRC       : %s\n", (rev & 0x08) ? "CLKIN" : "XTAL");
+                printf("  PLLA_SRC       : %s\n", (rev & 0x04) ? "CLKIN" : "XTAL");
+            }
+        } else {
+            printf("Old gateware detected: SI5351 Software I2C access is not supported. Please update gateware.\n");
         }
-    } else {
-        printf("Old gateware detected: SI5351 Software I2C access is not supported. Please update gateware.\n");
+        printf("\n");
     }
-    printf("\n");
 #endif
 
     printf("\e[1m[> AD9361 Info:\e[0m\n");
@@ -2417,7 +2432,7 @@ static double measure_frequency(void *conn, int clk_index)
 
 static void vcxo_test(void)
 {
-    struct m2sdr_dev *conn = m2sdr_open_dev();
+    struct m2sdr_dev *conn = m2sdr_open_si5351_dev();
 
     printf("\e[1m[> VCXO Test:\e[0m\n");
     printf("-------------\n");
@@ -2537,7 +2552,7 @@ static void vcxo_test(void)
 static void si5351_ppm_test(const char *clock_source, double refclk_freq,
                             double span_ppm, double step_ppm)
 {
-    struct m2sdr_dev *conn = m2sdr_open_dev();
+    struct m2sdr_dev *conn = m2sdr_open_si5351_dev();
     void *handle = m2sdr_get_handle(conn);
     const uint8_t (*config)[2];
     size_t length;

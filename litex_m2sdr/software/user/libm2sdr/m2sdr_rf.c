@@ -621,6 +621,15 @@ static int m2sdr_configure_clocking(struct m2sdr_dev *dev,
     const uint8_t (*si5351_config)[2];
     size_t si5351_length;
 
+    if (!m2sdr_board_has_si5351(dev)) {
+        /* Fixed RFIC reference on the board, no clock generator to program. */
+        if (clock_source != M2SDR_CLOCK_SOURCE_INTERNAL) {
+            M2SDR_LOGF("This board has no SI5351: only the internal clock source is supported.\n");
+            return M2SDR_ERR_UNSUPPORTED;
+        }
+        return M2SDR_ERR_OK;
+    }
+
     M2SDR_LOGF("Initializing SI5351 Clocking...\n");
 
     if (clock_source == M2SDR_CLOCK_SOURCE_INTERNAL) {
@@ -2603,6 +2612,9 @@ int m2sdr_set_refclk_ppm(struct m2sdr_dev *dev, double ppm)
     struct m2sdr_si5351_pllb_trim_report report;
     void *conn;
 
+    if (dev && !m2sdr_board_has_si5351(dev))
+        return M2SDR_ERR_UNSUPPORTED;
+
     if (!dev)
         return M2SDR_ERR_INVAL;
     /* Written to also reject NaN. */
@@ -2658,6 +2670,9 @@ int m2sdr_get_refclk_ppm_window(struct m2sdr_dev *dev, double *ppm_min, double *
 #ifdef CSR_SI5351_BASE
     const uint8_t (*si5351_config)[2];
     size_t si5351_length;
+
+    if (dev && !m2sdr_board_has_si5351(dev))
+        return M2SDR_ERR_UNSUPPORTED;
 
     if (!dev || !ppm_min || !ppm_max)
         return M2SDR_ERR_INVAL;
