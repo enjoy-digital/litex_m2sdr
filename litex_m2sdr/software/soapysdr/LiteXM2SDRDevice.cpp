@@ -1031,6 +1031,23 @@ SoapyLiteXM2SDR::SoapyLiteXM2SDR(const SoapySDR::Kwargs &args)
     if (args.count("clock_source") > 0) {
         _clock_source = canonical_clock_source(args.at("clock_source"));
     }
+    /* RFIC of the device: AD9361 (code below), or an RFIC configured through a libm2sdr backend. */
+    {
+        int rc = m2sdr_get_rfic_info(_dev, &_rfic);
+        if (rc != M2SDR_ERR_OK && _rfic.type != M2SDR_RFIC_AD9361)
+            throw std::runtime_error("RFIC type " + std::to_string(_rfic.type) + ": " + m2sdr_strerror(rc) +
+                " (no libm2sdr backend registered for it)");
+        if (rc != M2SDR_ERR_OK)
+            _rfic.type = M2SDR_RFIC_AD9361;
+    }
+    if (usesRficBackend()) {
+        initRficBackend(do_init, init_samplerate);
+        board_users[_boardId]++;
+        ctor_guard.armed = false;
+        SoapySDR::logf(SOAPY_SDR_INFO, "SoapyLiteXM2SDR initialization complete (%s %u/%u)",
+            _rfic.name, _rfic.index, _rfic.count);
+        return;
+    }
     if (!do_init && !(litex_m2sdr_readl(_dev, CSR_AD9361_CONFIG_ADDR) & 0b01))
         throw std::runtime_error("bypass_init=1: the AD9361 is held in reset (not initialized, e.g. by m2sdr_rf)");
     _rfInitDone = do_init || board_shared;
@@ -1218,6 +1235,66 @@ SoapyLiteXM2SDR::SoapyLiteXM2SDR(const SoapySDR::Kwargs &args)
  *                                          Destructor
  **************************************************************************************************/
 
+/* Backend RFICs: the backend brings up the clocking, RFIC and data link in m2sdr_apply_config(),
+ * with the lowest rate of rficBackendRates() at or above the requested one, an RF bandwidth of 81%
+ * of the rate (100 MHz at 122.88 MSPS) and the lowest TX power. One antenna per channel, samples
+ * with the sample_bits of the RFIC. */
+void SoapyLiteXM2SDR::initRficBackend(bool do_init, double init_samplerate)
+{
+    auto clip = [](double value, int64_t min, int64_t max) {
+        return std::min(std::max(value, static_cast<double>(min)), static_cast<double>(max));
+    };
+    const std::vector<double> rates = rficBackendRates();
+    double rate = rates.back();
+    for (double r : rates) {
+        if (r >= init_samplerate) {
+            rate = r;
+            break;
+        }
+    }
+    if (_rfic.rx_channels > 2 || _rfic.tx_channels > 2 || _rfic.sample_bits < 2 || _rfic.sample_bits > 16)
+        throw std::runtime_error(std::string(_rfic.name) + ": unsupported chain (" +
+            std::to_string(_rfic.rx_channels) + "R" + std::to_string(_rfic.tx_channels) + "T, " +
+            std::to_string(_rfic.sample_bits) + "-bit samples)");
+
+    _samplesScaling = static_cast<float>((1 << (_rfic.sample_bits - 1)) - 1);
+    _rx_antennas = {"A"}; /* One RF port per channel. */
+    _tx_antennas = {"A"};
+    for (size_t i = 0; i < 2; i++) {
+        _rx_stream.antenna[i] = "A";
+        _tx_stream.antenna[i] = "A";
+        _rx_stream.gain[i]    = clip(10.0, _rfic.rx_gain_min, _rfic.rx_gain_max);
+        _tx_stream.gain[i]    = static_cast<double>(_rfic.tx_att_max); /* TX: attenuation, lowest power. */
+    }
+    _rx_stream.samplerate = rate;
+    _tx_stream.samplerate = rate;
+    _rx_stream.bandwidth  = clip(rate*100.0/122.88, _rfic.bandwidth_min, _rfic.bandwidth_max);
+    _tx_stream.bandwidth  = _rx_stream.bandwidth;
+    _rx_stream.frequency  = clip(2.4e9, _rfic.rx_freq_min, _rfic.rx_freq_max);
+    _tx_stream.frequency  = clip(2.4e9, _rfic.tx_freq_min, _rfic.tx_freq_max);
+    _rficBackendOwner     = do_init;
+    if (!do_init) {
+        SoapySDR::logf(SOAPY_SDR_INFO, "bypass_init=1: %s RF settings left to the device that "
+            "brought it up", _rfic.name);
+        return;
+    }
+
+    struct m2sdr_config cfg;
+    m2sdr_config_init(&cfg);
+    cfg.sample_rate = static_cast<int64_t>(rate);
+    cfg.bandwidth   = static_cast<int64_t>(_rx_stream.bandwidth);
+    cfg.rx_freq     = static_cast<int64_t>(_rx_stream.frequency);
+    cfg.tx_freq     = static_cast<int64_t>(_tx_stream.frequency);
+    cfg.rx_gain1    = static_cast<int64_t>(_rx_stream.gain[0]);
+    cfg.rx_gain2    = static_cast<int64_t>(_rx_stream.gain[1]);
+    cfg.tx_att      = static_cast<int64_t>(_tx_stream.gain[0]);
+    SoapySDR::logf(SOAPY_SDR_INFO, "Initializing %s %u, chain %u (%.2f MSPS)", _rfic.name,
+        _rfic.index, _rfic.stream, rate / 1e6);
+    int rc = m2sdr_apply_config(_dev, &cfg);
+    if (rc != M2SDR_ERR_OK)
+        throw std::runtime_error(std::string(_rfic.name) + " init failed: " + m2sdr_strerror(rc));
+}
+
 SoapyLiteXM2SDR::~SoapyLiteXM2SDR(void) {
     _rx_stream.stop_requested.store(true);
     _tx_stream.stop_requested.store(true);
@@ -1297,6 +1374,12 @@ SoapyLiteXM2SDR::~SoapyLiteXM2SDR(void) {
  **************************************************************************************************/
 
 void SoapyLiteXM2SDR::channel_configure(const int direction, const size_t channel) {
+    /* Attached backend RFIC: only check that it runs the stream rate. */
+    if (usesRficBackend() && !_rficBackendOwner) {
+        const double rate = (direction == SOAPY_SDR_TX) ? _tx_stream.samplerate : _rx_stream.samplerate;
+        this->setSampleRate(direction, channel, rate);
+        return;
+    }
     if (direction == SOAPY_SDR_TX) {
         this->setSampleRate(SOAPY_SDR_TX, channel, _tx_stream.samplerate);
         this->setAntenna(SOAPY_SDR_TX,    channel, _tx_stream.antenna[channel]);
@@ -1485,9 +1568,9 @@ bool SoapyLiteXM2SDR::hasGainMode(
     if (direction == SOAPY_SDR_TX)
         return false;
 
-    /* RX */
+    /* RX: AD9361 AGC; backend RFICs: AGC when the backend has one. */
     if (direction == SOAPY_SDR_RX)
-        return true;
+        return !usesRficBackend() || _rfic.rx_agc;
 
     /* Fallback */
     return false;
@@ -1502,6 +1585,11 @@ void SoapyLiteXM2SDR::setGainMode(const int direction, const size_t channel,
         return;
     if (channel >= 2) {
         SoapySDR::logf(SOAPY_SDR_ERROR, "Invalid RX channel index for setGainMode: %zu", channel);
+        return;
+    }
+    if (usesRficBackend() && !_rfic.rx_agc) {
+        if (automatic)
+            SoapySDR::logf(SOAPY_SDR_WARNING, "%s: no RX AGC, manual gain only", _rfic.name);
         return;
     }
 
@@ -1547,8 +1635,9 @@ bool SoapyLiteXM2SDR::getGainMode(const int direction, const size_t channel) con
 void SoapyLiteXM2SDR::setGain(
     int direction,
     size_t channel,
-    const double value) {
+    const double requested) {
     std::lock_guard<std::mutex> lock(_mutex);
+    double value = requested;
 
     /* TX */
     if (direction == SOAPY_SDR_TX) {
@@ -1581,6 +1670,8 @@ void SoapyLiteXM2SDR::setGain(
     /* RX */
     if (SOAPY_SDR_RX == direction) {
         enum m2sdr_rx_gain_mode gc_mode = M2SDR_RX_GAIN_MODE_MANUAL;
+        if (usesRficBackend()) /* Clip to the range, as SoapySDR applications expect. */
+            value = std::min(std::max(value, (double)_rfic.rx_gain_min), (double)_rfic.rx_gain_max);
         _rx_stream.gain[channel] = value;
 #if USE_LITEETH
         LiteEthRfOpTimeout timeout("setGain(RX)");
@@ -1598,7 +1689,8 @@ void SoapyLiteXM2SDR::setGain(
         SoapySDR::logf(SOAPY_SDR_DEBUG, "RX ch%zu: %.3f dB Gain", channel, value);
         rc = m2sdr_set_rx_gain_chan(_dev, (unsigned)channel, value);
         if (rc != 0) {
-            SoapySDR::logf(SOAPY_SDR_ERROR, "m2sdr_set_rx_gain_chan(RX) failed: %s", m2sdr_strerror(rc));
+            SoapySDR::logf(SOAPY_SDR_ERROR, "m2sdr_set_rx_gain_chan(RX, %.1f dB) failed: %s",
+                value, m2sdr_strerror(rc));
         }
 #if USE_LITEETH
         timeout.throw_if_timed_out();
@@ -1610,11 +1702,12 @@ void SoapyLiteXM2SDR::setGain(
     const int direction,
     const size_t channel,
     const std::string &name,
-    const double value)
+    const double requested)
 {
     /* Serialize with the other RF accessors; released before the fallback
      * below, which locks on its own. */
     std::unique_lock<std::mutex> lock(_mutex);
+    double value = requested;
 
     /* TX */
     if (direction == SOAPY_SDR_TX) {
@@ -1644,6 +1737,8 @@ void SoapyLiteXM2SDR::setGain(
     /* RX */
     if (name == "PGA" || name == "RF" || name == "GAIN") {
         enum m2sdr_rx_gain_mode gc_mode = M2SDR_RX_GAIN_MODE_MANUAL;
+        if (usesRficBackend()) /* Clip to the range, as SoapySDR applications expect. */
+            value = std::min(std::max(value, (double)_rfic.rx_gain_min), (double)_rfic.rx_gain_max);
         _rx_stream.gain[channel] = value;
 #if USE_LITEETH
         LiteEthRfOpTimeout timeout("setGain(RX)");
@@ -1661,7 +1756,8 @@ void SoapyLiteXM2SDR::setGain(
         SoapySDR::logf(SOAPY_SDR_DEBUG, "RX ch%zu: RF %.3f dB Gain", channel, value);
         rc = m2sdr_set_rx_gain_chan(_dev, (unsigned)channel, value);
         if (rc != 0) {
-            SoapySDR::logf(SOAPY_SDR_ERROR, "m2sdr_set_rx_gain_chan(RX) failed: %s", m2sdr_strerror(rc));
+            SoapySDR::logf(SOAPY_SDR_ERROR, "m2sdr_set_rx_gain_chan(RX, %.1f dB) failed: %s",
+                value, m2sdr_strerror(rc));
         }
 #if USE_LITEETH
         timeout.throw_if_timed_out();
@@ -1679,6 +1775,9 @@ double SoapyLiteXM2SDR::getGain(
     const size_t channel) const
 {
     int32_t gain = 0;
+
+    if (usesRficBackend())
+        return direction == SOAPY_SDR_TX ? _tx_stream.gain[channel % 2] : _rx_stream.gain[channel % 2];
 
     /* TX */
     if (direction == SOAPY_SDR_TX) {
@@ -1712,6 +1811,9 @@ double SoapyLiteXM2SDR::getGain(
     const size_t channel,
     const std::string &name) const
 {
+    if (usesRficBackend())
+        return direction == SOAPY_SDR_TX ? _tx_stream.gain[channel % 2] : _rx_stream.gain[channel % 2];
+
     /* TX */
     if (direction == SOAPY_SDR_TX) {
         uint32_t atten_mdb = 0;
@@ -1741,6 +1843,10 @@ SoapySDR::Range SoapyLiteXM2SDR::getGainRange(
     const int direction,
     const size_t /*channel*/) const
 {
+    if (usesRficBackend())
+        return direction == SOAPY_SDR_TX ?
+            SoapySDR::Range(_rfic.tx_att_min, _rfic.tx_att_max) :
+            SoapySDR::Range(_rfic.rx_gain_min, _rfic.rx_gain_max);
 
     /* TX */
     if (direction == SOAPY_SDR_TX)
@@ -1756,9 +1862,11 @@ SoapySDR::Range SoapyLiteXM2SDR::getGainRange(
 
 SoapySDR::Range SoapyLiteXM2SDR::getGainRange(
     const int direction,
-    const size_t /*channel*/,
+    const size_t channel,
     const std::string &name) const
 {
+    if (usesRficBackend())
+        return getGainRange(direction, channel);
 
     /* TX */
     if (direction == SOAPY_SDR_TX) {
@@ -1875,6 +1983,9 @@ double SoapyLiteXM2SDR::getFrequency(
         return 0.0;
     }
 
+    if (usesRficBackend())
+        return direction == SOAPY_SDR_TX ? _tx_stream.frequency : _rx_stream.frequency;
+
     uint64_t lo_freq = 0;
 
     if (direction == SOAPY_SDR_TX) {
@@ -1917,6 +2028,11 @@ SoapySDR::RangeList SoapyLiteXM2SDR::getFrequencyRange(
         return(SoapySDR::RangeList(1, SoapySDR::Range(0, 0)));
     }
 
+    if (usesRficBackend())
+        return direction == SOAPY_SDR_TX ?
+            SoapySDR::RangeList(1, SoapySDR::Range(_rfic.tx_freq_min, _rfic.tx_freq_max)) :
+            SoapySDR::RangeList(1, SoapySDR::Range(_rfic.rx_freq_min, _rfic.rx_freq_max));
+
     if (direction == SOAPY_SDR_TX)
         return(SoapySDR::RangeList(1, SoapySDR::Range(47000000, 6000000000ull)));
 
@@ -1952,8 +2068,9 @@ void SoapyLiteXM2SDR::setSampleMode() {
         _bytesPerSample  = 2;
         _bytesPerComplex = 4;
         /* 2047 (not 2048) so +full-scale maps exactly to +1.0; the single
-         * -2048 code lands at -1.0005, which downstream consumers accept. */
-        _samplesScaling  = 2047.0;
+         * -2048 code lands at -1.0005, which downstream consumers accept. Backend RFICs: the
+         * sample_bits of the RFIC (16: Q15). */
+        _samplesScaling  = usesRficBackend() ? static_cast<float>((1 << (_rfic.sample_bits - 1)) - 1) : 2047.0;
     }
 
     if (_bitModeHwApplied && _bitModeHw == bit_mode)
@@ -1991,6 +2108,20 @@ void SoapyLiteXM2SDR::setSampleRate(
     const size_t channel,
     const double rate) {
     std::lock_guard<std::mutex> lock(_mutex);
+
+    if (usesRficBackend()) {
+        /* Backend RFICs: profile rates (rficBackendRates()), common TX/RX rate, 16-bit samples. */
+        int rc = m2sdr_set_sample_rate(_dev, static_cast<int64_t>(rate));
+        if (rc != M2SDR_ERR_OK)
+            throw std::runtime_error("setSampleRate(" + std::to_string(rate) + "): " + m2sdr_strerror(rc));
+        _rx_stream.samplerate = rate;
+        _tx_stream.samplerate = rate;
+        if (_tx_stream.opened) {
+            refreshTimedTxDefaults();
+            resetTimedTxTimeline();
+        }
+        return;
+    }
 
     /* Check if the requested sample rate is below 0.55 Msps and throw an exception if so */
     if (rate < 550000.0) {
@@ -2300,6 +2431,9 @@ std::vector<double> SoapyLiteXM2SDR::listSampleRates(
     const size_t /*channel*/) const {
     std::vector<double> sampleRates;
 
+    if (usesRficBackend())
+        return rficBackendRates();
+
     /* Standard SampleRates */
     sampleRates.push_back(1.0e6);     /*      1 MSPS. */
     sampleRates.push_back(2.5e6);     /*    2.5 MSPS. */
@@ -2325,6 +2459,11 @@ SoapySDR::RangeList SoapyLiteXM2SDR::getSampleRateRange(
     const int /*direction*/,
     const size_t  /*channel*/) const {
     SoapySDR::RangeList results;
+    if (usesRficBackend()) {
+        for (double r : rficBackendRates())
+            results.push_back(SoapySDR::Range(r, r));
+        return results;
+    }
     results.push_back(SoapySDR::Range(0.55e6, 122.88e6));
     return results;
 }
@@ -2395,6 +2534,9 @@ double SoapyLiteXM2SDR::getBandwidth(
 
     uint32_t bw = 0;
 
+    if (usesRficBackend())
+        return direction == SOAPY_SDR_TX ? _tx_stream.bandwidth : _rx_stream.bandwidth;
+
     if (direction == SOAPY_SDR_TX) {
 #if USE_LITEETH
         LiteEthRfOpTimeout timeout("getBandwidth(TX)");
@@ -2421,6 +2563,10 @@ SoapySDR::RangeList SoapyLiteXM2SDR::getBandwidthRange(
     const int /*direction*/,
     const size_t /*channel*/) const {
     SoapySDR::RangeList results;
+    if (usesRficBackend()) {
+        results.push_back(SoapySDR::Range(_rfic.bandwidth_min, _rfic.bandwidth_max));
+        return results;
+    }
         /* AD9361 supports a bandwidth range from 200 kHz to 56 MHz. */
         results.push_back(SoapySDR::Range(0.2e6, 56.0e6));
     return results;
@@ -2958,6 +3104,8 @@ std::string SoapyLiteXM2SDR::readSensor(
         if (deviceStr == "ad9361") {
             /* Temp. */
             if (sensorStr == "temp") {
+                if (!ad9361_phy)
+                    throw std::runtime_error("SoapyLiteXM2SDR::readSensor(" + key + "): no AD9361");
                 sensorValue = std::to_string(ad9361_get_temp(ad9361_phy)/1000); /* FIXME/CHECKME*/
             } else {
                 throw std::runtime_error("SoapyLiteXM2SDR::getSensorInfo(" + key + ") unknown sensor");

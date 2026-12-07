@@ -179,6 +179,7 @@ static void m2sdr_rfic_ad9361_info(struct m2sdr_rfic_info *info)
     info->rx_gain_max     = 73;
     info->tx_att_min      = 0;
     info->tx_att_max      = 89;
+    info->rx_agc          = true;
 }
 
 int m2sdr_get_rfic_info(struct m2sdr_dev *dev, struct m2sdr_rfic_info *info)

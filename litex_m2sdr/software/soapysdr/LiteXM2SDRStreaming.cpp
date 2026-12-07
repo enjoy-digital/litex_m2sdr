@@ -489,7 +489,9 @@ SoapySDR::Stream *SoapyLiteXM2SDR::setupStream(
         }
 
         _rx_stream.channels = selected_channels;
-        _nChannels = _rx_stream.channels.size();
+        /* Backend RFICs: the DMA always carries all the channels of the chain, the selected ones
+         * are read out of it. */
+        _nChannels = usesRficBackend() ? _rfic.rx_channels : _rx_stream.channels.size();
         SoapySDR_logf(SOAPY_SDR_DEBUG,
             "RX setupStream: buf_size=%zu channels=%u bytes_per_complex=%u mtu=%zu",
             _rx_buf_size, _nChannels, _bytesPerComplex, this->getStreamMTU(RX_STREAM));
@@ -649,7 +651,7 @@ SoapySDR::Stream *SoapyLiteXM2SDR::setupStream(
         _tx_stream.remainderTimeNs = 0;
 
         _tx_stream.channels = selected_channels;
-        _nChannels = _tx_stream.channels.size();
+        _nChannels = usesRficBackend() ? _rfic.tx_channels : _tx_stream.channels.size();
 
         /* The hardware emits samples as soon as DMA delivers them, so any lead
          * shifts the actual emission that far ahead of the requested timestamps.
@@ -701,12 +703,17 @@ SoapySDR::Stream *SoapyLiteXM2SDR::setupStream(
         static_cast<unsigned>(_tx_stream.channels[0]) : 0;
     /* Taken before the settings are reapplied below (which clears it). */
     const double deferred_rate = _deferredSampleRate;
-    const bool channel_mode_changed = !_channelModeHwApplied ||
+    /* Backend RFICs: fixed channel layout of the chain, no channel mode switch. */
+    const bool channel_mode_changed = !usesRficBackend() && (!_channelModeHwApplied ||
         _channelModeHw != _nChannels ||
         _rxChannelMaskHw != rx_channel_mask ||
-        _txChannelMaskHw != tx_channel_mask;
+        _txChannelMaskHw != tx_channel_mask);
     try {
-        if (_nChannels >= 2 && !_rfic_oversampling &&
+        /* RX can read some channels of the chain; TX would leave the others undriven. */
+        if (usesRficBackend() && direction == SOAPY_SDR_TX && _tx_stream.channels.size() != _rfic.tx_channels)
+            throw std::runtime_error(std::string(_rfic.name) + ": TX streams all the " +
+                std::to_string(_rfic.tx_channels) + " channels of the chain");
+        if (!usesRficBackend() && _nChannels >= 2 && !_rfic_oversampling &&
             (std::max(_rx_stream.samplerate, _tx_stream.samplerate) > 61.44e6 ||
              _deferredSampleRate > 0.0))
             throw std::runtime_error(
@@ -747,7 +754,9 @@ SoapySDR::Stream *SoapyLiteXM2SDR::setupStream(
             ? static_cast<const Stream &>(_tx_stream)
             : static_cast<const Stream &>(_rx_stream);
         if (other_stream.opened)
-            _nChannels = other_stream.channels.size();
+            _nChannels = usesRficBackend() ?
+                (direction == SOAPY_SDR_TX ? _rfic.rx_channels : _rfic.tx_channels) :
+                other_stream.channels.size();
         throw;
     }
 
@@ -1862,10 +1871,11 @@ void SoapyLiteXM2SDR::deinterleaveCS16(
     if (_bytesPerSample == 2) {
         const int16_t *src_int16 = reinterpret_cast<const int16_t*>(src);
 
+        /* Samples of sample_bits bits, sign-extended (AD9361: 12-bit). */
+        const int shift = usesRficBackend() ? 16 - static_cast<int>(_rfic.sample_bits) : 4;
         for (uint32_t i = 0; i < len; i++) {
-            /* Mask 12 LSB and sign-extend */
-            samples_cs16[0] = static_cast<int16_t>(src_int16[0] << 4) >> 4;  /* I. */
-            samples_cs16[1] = static_cast<int16_t>(src_int16[1] << 4) >> 4;  /* Q. */
+            samples_cs16[0] = static_cast<int16_t>(src_int16[0] << shift) >> shift;  /* I. */
+            samples_cs16[1] = static_cast<int16_t>(src_int16[1] << shift) >> shift;  /* Q. */
             samples_cs16 += 2;
             src_int16 += _nChannels * _samplesPerComplex;
         }

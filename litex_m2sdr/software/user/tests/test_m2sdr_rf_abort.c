@@ -692,7 +692,7 @@ static int test_rfic_backends(void)
     /* LiteX-M2SDR: AD9361 code. */
     if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK || bring_up(&dev) != M2SDR_ERR_OK || xfers == 0 ||
         m2sdr_get_rfic_info(&dev, &info) != M2SDR_ERR_OK || info.type != M2SDR_RFIC_AD9361 ||
-        info.sample_bits != 12)
+        info.sample_bits != 12 || !info.rx_agc || info.sample_rate_count != 0)
         return 1;
     return m2sdr_rfic_register(M2SDR_RFIC_EXTERNAL, NULL);
 }

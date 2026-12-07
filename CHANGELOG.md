@@ -18,6 +18,10 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**SoapySDR On Backend RFICs**
+- SoapySDR configures the RFICs of the libm2sdr backends through libm2sdr: sample rates (profile rates or range), frequency/bandwidth/gain ranges and gain modes from `m2sdr_get_rfic_info()`, RX gains clipped, `sample_bits` samples (Q15 for 16-bit), RX of some channels of the chain, attach with `bypass_init=1`. LiteX-M2SDR (AD9361): unchanged.
+- `m2sdr_rfic_info`: discrete sample rates (`sample_rates`, `sample_rate_count`) and `rx_agc`.
+
 **SI5351 Only When Present**
 - libm2sdr, `m2sdr_util`, `m2sdr_scan` and SoapySDR configure the SI5351 only on the LiteX-M2SDR (board ID `0x00` of the capability board register, also on the gateware without it): `m2sdr_board_has_si5351()`. Boards without SI5351: `internal` clock source only, `refclk_ppm` and the SI5351 commands unsupported.
 
