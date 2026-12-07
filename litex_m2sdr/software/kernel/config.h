@@ -28,7 +28,12 @@
 #define DMA_IRQ_DISABLE  (1<<24)
 #define DMA_LAST_DISABLE (1<<25)
 
-#define DMA_CHANNEL_COUNT      DMA_CHANNELS
+/* Maximum number of DMA channels: the number of the gateware is read at probe (capability
+ * pcie_config.dmas, one DMA per RFIC chain), DMA_CHANNELS of soc.h without it. */
+#define DMA_CHANNEL_COUNT      4
+#if DMA_CHANNELS > DMA_CHANNEL_COUNT
+#error "DMA_CHANNELS > DMA_CHANNEL_COUNT"
+#endif
 
 /* DMA_BUFFER_SIZE is only the default: the buffer size is per channel and can be overridden with
  * the dma_buffer_size module parameter (see software/kernel/README.md).

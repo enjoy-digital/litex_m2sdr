@@ -40,6 +40,7 @@ REFERENCE_BUILDS = [
     ("m2 PCIe x1",              "litex_m2sdr.py", dict(variant="m2",        with_pcie=True, pcie_lanes=1)),
     ("m2 PCIe x4",              "litex_m2sdr.py", dict(variant="m2",        with_pcie=True, pcie_lanes=4)),
     ("m2 PCIe x1 PTM",          "litex_m2sdr.py", dict(variant="m2",        with_pcie=True, with_pcie_ptm=True)),
+    ("m2 PCIe x4 4 DMAs",       "litex_m2sdr.py", dict(variant="m2",        with_pcie=True, pcie_lanes=4, pcie_dmas=4)),
     ("baseboard Ethernet",      "litex_m2sdr.py", dict(variant="baseboard", with_pcie=False, with_eth=True)),
     ("baseboard Ethernet PTP",  "litex_m2sdr.py", dict(variant="baseboard", with_pcie=False, with_eth=True, with_eth_ptp=True)),
 ]

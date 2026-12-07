@@ -47,12 +47,13 @@ Bank `capability`.
 |----------------------------|-------------|--------|---------|----------------------------------------|
 | `api_version` | `0x0000` | 32 | ro | API Version of the gateware (e.g., 0x0100 for v1.0). |
 | `features` | `0x0004` | 17 | ro | Hardware feature presence bitfield. |
-| `pcie_config` | `0x0008` | 5 | ro | PCIe configuration. Valid only if features.pcie is set. |
+| `pcie_config` | `0x0008` | 7 | ro | PCIe configuration. Valid only if features.pcie is set. |
 | `eth_config` | `0x000c` | 4 | ro | Ethernet configuration. Valid only if features.eth is set. |
 | `sata_config` | `0x0010` | 4 | ro | SATA configuration. Valid only if features.sata is set. |
 | `board_info` | `0x0014` | 6 | ro | Board-level configuration. |
 | `flash_image_` `size` | `0x0018` | 32 | ro | Size of a bitstream image in the SPI Flash, offset of the operational image (0: unknown). |
 | `board` | `0x001c` | 31 | ro | Board identification. |
+| `chains` | `0x0020` | 8 | ro | TX/RX datapath chains. |
 
 Fields of `features`:
 
@@ -83,6 +84,7 @@ Fields of `pcie_config`:
 | `speed` | 1:0 | PCIe speed configuration. |
 | `lanes` | 3:2 | PCIe lanes configuration. |
 | `ptm` | 4 | PCIe Precision Time Measurement (PTM) enable status. |
+| `dmas` | 6:5 | Number of PCIe DMA channels minus one (DMA n: MSIs 2n/2n+1, SATA MSIs after the DMAs). |
 
 Fields of `eth_config`:
 
@@ -119,6 +121,13 @@ Fields of `board`:
 | `rfic_count` | 23:20 | Number of RFICs. |
 | `fpga_index` | 25:24 | FPGA index on multi-FPGA boards (0: main FPGA). |
 | `sample_bits` | 30:26 | RFIC sample resolution in bits (12: AD9361). |
+
+Fields of `chains`:
+
+| Field | Bits | Description |
+|------------------------|---------|------------------------------------------------------|
+| `count` | 3:0 | Number of TX/RX datapath chains (chain k: header{k}, txrx_loopback{k}, PCIe DMA k). |
+| `rfic_streams` | 7:4 | Chains per RFIC (chain k: RFIC k / rfic_streams, stream k % rfic_streams). |
 
 ## SoC controller (LiteX) {#reg-ctrl}
 

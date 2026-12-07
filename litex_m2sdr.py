@@ -263,6 +263,7 @@ class BaseSoC(SoCMini):
             with_gpio         = with_gpio,
             with_rfic_oversampling = with_rfic_oversampling,
         )
+        pcie_dmas = max(pcie_dmas, board.chain_count) # One PCIe DMA per RFIC chain.
 
         if pps_input in ("tp1", "tp2") and with_gpio:
             raise ValueError("PPS input on TP1/TP2 cannot be used with --with-gpio.")
@@ -432,7 +433,9 @@ class BaseSoC(SoCMini):
             fpga_index     = board.fpga_index,
             rfic_type      = board.rfic_type,
             rfic_count     = board.rfic_count,
+            rfic_streams   = board.rfic_streams,
             sample_bits    = board.sample_bits,
+            pcie_dmas      = pcie_dmas,
             jtagbone       = with_jtagbone,
             eth_sfp        = eth_sfp,
             wr_sfp         = capability_wr_sfp,
@@ -860,9 +863,8 @@ class BaseSoC(SoCMini):
             for name, core in rfics:
                 self.add_module(name=name, module=core)
             rfics = [core for name, core in rfics]
-        if len(rfics) != 1:
-            raise ValueError("Only one RFIC core is supported.")
-        rfic       = rfics[0]
+        chains     = [port for core in rfics for port in core.ports] # One datapath chain per stream port.
+        rfic       = chains[0]
         data_width = rfic.data_width # Sample datapath width (header, loopback, crossbar).
 
         # TX/RX Header Extracter/Inserter ----------------------------------------------------------
@@ -899,6 +901,10 @@ class BaseSoC(SoCMini):
         # Loopback <-> RFIC, through the user extension hook (transparent by default, see
         # add_rfic_datapath()): downstream subclasses insert on-FPGA processing here, at the raw
         # RFIC sample plane.
+        # Chains of the other stream ports (multi-RFIC boards, multi-stream RFICs): Header/Loopback/
+        # PCIe DMA k.
+        self.add_rfic_chains(chains[1:], with_pcie=with_pcie)
+
         self.add_rfic_datapath(
             rfic_sink   = rfic.sink,                     # Processed TX samples -> RFIC.
             rfic_source = rfic.source,                   # RFIC RX samples -> processing.
@@ -1284,12 +1290,13 @@ class BaseSoC(SoCMini):
                 ]
 
         # RFIC clock domain (AD9361).
-        if rfic is getattr(self, "ad9361", None):
+        if rfics[0] is getattr(self, "ad9361", None):
             platform.add_period_constraint(self.ad9361.cd_rfic.clk, 1e9/platform.rfic_clk_freq)
 
-        # RFIC timing exceptions, owned by the RFIC core/PHY (AD9361: oversampling 491.52 MHz
+        # RFIC timing exceptions, owned by the RFIC cores/PHYs (AD9361: oversampling 491.52 MHz
         # rfic_clk, a no-op on the standard build).
-        rfic.add_timing_constraints(platform)
+        for core in rfics:
+            core.add_timing_constraints(platform)
 
         # Clk Measurements -------------------------------------------------------------------------
 
@@ -1298,7 +1305,7 @@ class BaseSoC(SoCMini):
             "clk0" : ClockSignal("sys"),
             "clk1" : 0 if not with_pcie else ClockSignal("pcie"),
             "clk2" : board_clks["clk2"],
-            "clk3" : rfic.meas_clk,
+            "clk3" : rfics[0].meas_clk,
             "clk4" : board_clks["clk4"],
             "clk5" : board_clks["clk5"],
         })
@@ -1369,11 +1376,54 @@ class BaseSoC(SoCMini):
             tx_source.connect(rfic_sink),
             rfic_source.connect(rx_sink),
         ]
-        n = 1
+        n = getattr(self, "chain_count", 1) # DMA channels of the RFIC chains are used.
         while hasattr(self, f"pcie_dma{n}"):
             pcie_dma = getattr(self, f"pcie_dma{n}")
             self.comb += pcie_dma.source.connect(pcie_dma.sink)
             n += 1
+
+    # RFIC Chains ----------------------------------------------------------------------------------
+
+    def add_rfic_chains(self, ports, with_pcie=True):
+        """Datapath chains k>=1 (stream ports of the RFIC cores after the first, chain 0 is built in
+        __init__): multi-RFIC boards or multi-stream RFICs.
+
+        Port k <-> TXRXLoopback (txrx_loopback{k}) <-> TXRXHeader (header{k}) <-> PCIe DMA k, with
+        the same timestamping, timed TX and synchronization as chain 0 (crossbar port 0).
+        """
+        self.chain_count = 1 + len(ports)
+        for k, port in enumerate(ports, start=1):
+            if not with_pcie or not hasattr(self, f"pcie_dma{k}"):
+                raise ValueError(f"Chain {k} needs PCIe DMA {k}: build with --pcie-dmas={self.chain_count}.")
+            pcie_dma = getattr(self, f"pcie_dma{k}")
+
+            # Header.
+            header = TXRXHeader(data_width=port.data_width)
+            self.add_module(name=f"header{k}", module=header)
+            self.comb += [
+                header.tx.time.eq(self.time_gen.time),
+                header.rx.header.eq(0x5aa5_5aa5_5aa5_5aa5),
+                header.rx.timestamp.eq(self.time_gen.time),
+            ]
+            port.add_tx_gating(lead=header.tx.lead)
+
+            # Loopback.
+            loopback = TXRXLoopback(data_width=port.data_width, with_csr=True)
+            self.add_module(name=f"txrx_loopback{k}", module=loopback)
+
+            # PCIe DMA k -> Header -> Loopback -> Port -> Loopback -> Header -> PCIe DMA k.
+            self.comb += [
+                pcie_dma.source.connect(header.tx.sink),
+                header.tx.source.connect(loopback.tx_sink),
+                loopback.tx_source.connect(port.sink),
+                port.source.connect(loopback.rx_sink),
+                loopback.rx_source.connect(header.rx.sink),
+                header.rx.source.connect(pcie_dma.sink),
+                header.tx.reset.eq(~pcie_dma.synchronizer.synced | ~pcie_dma.reader.enable),
+                header.rx.reset.eq(~pcie_dma.synchronizer.synced | ~pcie_dma.writer.enable),
+            ]
+            if port.rx_format_reset is not None:
+                self.comb += port.rx_format_reset.eq(header.rx.reset)
 
     # SATA -----------------------------------------------------------------------------------------
 

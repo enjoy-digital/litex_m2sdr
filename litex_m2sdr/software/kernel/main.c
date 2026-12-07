@@ -141,6 +141,19 @@ struct litepcie_chan {
 };
 
 /* Structure to hold the LitePCIe device information */
+/* MSI numbers: LitePCIe allocates the MSIs in the sorted order of their names, so DMA n is at 2n
+ * (reader) and 2n + 1 (writer) and the SATA MSIs follow the DMA ones (soc.h values for one DMA). */
+#define LITEPCIE_DMA_READER_INTERRUPT(n) (2*(n) + 0)
+#define LITEPCIE_DMA_WRITER_INTERRUPT(n) (2*(n) + 1)
+#ifdef SATA_SECTOR2MEM_INTERRUPT
+#define LITEPCIE_SATA_SECTOR2MEM_INTERRUPT(s) \
+	((s)->sata_irq_base + SATA_SECTOR2MEM_INTERRUPT - 2*DMA_CHANNELS)
+#endif
+#ifdef SATA_MEM2SECTOR_INTERRUPT
+#define LITEPCIE_SATA_MEM2SECTOR_INTERRUPT(s) \
+	((s)->sata_irq_base + SATA_MEM2SECTOR_INTERRUPT - 2*DMA_CHANNELS)
+#endif
+
 struct litepcie_device {
 	struct pci_dev *dev;                          /* PCI device */
 	struct platform_device *uart;                 /* UART platform device */
@@ -153,6 +166,7 @@ struct litepcie_device {
 	int minor_idx;                                /* IDA allocated device index */
 	int irqs;                                     /* Number of IRQs */
 	int channels;                                 /* Number of DMA channels */
+	int sata_irq_base;                            /* First SATA MSI (after the DMA ones) */
 	struct kref ref;                              /* Allocation lifetime */
 	struct rw_semaphore hw_lock;                  /* Hardware access gate */
 	bool disconnected;                            /* Guarded by hw_lock */
@@ -401,6 +415,47 @@ static inline void litepcie_writel(struct litepcie_device *s, uint32_t addr, uin
 #ifdef LITEPCIE_HAS_SATA_DMA
 
 /* Check if the SoC has SATA capability */
+/* CSR base of DMA channel n (csr.h: fixed CSR locations of the DMA channels). */
+static uint32_t litepcie_dma_base(int n)
+{
+	switch (n) {
+#ifdef CSR_PCIE_DMA1_BASE
+	case 1: return CSR_PCIE_DMA1_BASE;
+#endif
+#ifdef CSR_PCIE_DMA2_BASE
+	case 2: return CSR_PCIE_DMA2_BASE;
+#endif
+#ifdef CSR_PCIE_DMA3_BASE
+	case 3: return CSR_PCIE_DMA3_BASE;
+#endif
+	default: return CSR_PCIE_DMA0_BASE;
+	}
+}
+
+/* Number of DMA channels of the gateware: capability pcie_config.dmas (number minus one, 0 on
+ * the gateware without it), DMA_CHANNELS of soc.h without the field in csr.h. */
+static int litepcie_dma_channels(struct litepcie_device *s)
+{
+	int channels = DMA_CHANNELS;
+#ifdef CSR_CAPABILITY_PCIE_CONFIG_DMAS_OFFSET
+	uint32_t config = litepcie_readl(s, CSR_CAPABILITY_PCIE_CONFIG_ADDR);
+	int n;
+
+	if (config != 0xffffffff) {
+		channels = 1 + ((config >> CSR_CAPABILITY_PCIE_CONFIG_DMAS_OFFSET) &
+			((1 << CSR_CAPABILITY_PCIE_CONFIG_DMAS_SIZE) - 1));
+		/* Only the channels with a CSR location in csr.h. */
+		for (n = 1; n < channels; n++)
+			if (litepcie_dma_base(n) == CSR_PCIE_DMA0_BASE)
+				break;
+		channels = n;
+	}
+#endif
+	if (channels > DMA_CHANNEL_COUNT)
+		channels = DMA_CHANNEL_COUNT;
+	return channels;
+}
+
 static bool litepcie_soc_has_sata(struct litepcie_device *s)
 {
 #ifdef CSR_CAPABILITY_FEATURES_ADDR
@@ -1101,14 +1156,14 @@ static irqreturn_t litepcie_interrupt(int irq, void *data)
 
 	/* Handle SATA interrupts */
 #ifdef SATA_SECTOR2MEM_INTERRUPT
-	if (irq_vector & (1 << SATA_SECTOR2MEM_INTERRUPT)) {
-		clear_mask |= (1 << SATA_SECTOR2MEM_INTERRUPT);
+	if (irq_vector & (1 << LITEPCIE_SATA_SECTOR2MEM_INTERRUPT(s))) {
+		clear_mask |= (1 << LITEPCIE_SATA_SECTOR2MEM_INTERRUPT(s));
 	}
 #endif
 
 #ifdef SATA_MEM2SECTOR_INTERRUPT
-	if (irq_vector & (1 << SATA_MEM2SECTOR_INTERRUPT)) {
-		clear_mask |= (1 << SATA_MEM2SECTOR_INTERRUPT);
+	if (irq_vector & (1 << LITEPCIE_SATA_MEM2SECTOR_INTERRUPT(s))) {
+		clear_mask |= (1 << LITEPCIE_SATA_MEM2SECTOR_INTERRUPT(s));
 	}
 #endif
 
@@ -1685,6 +1740,17 @@ static long litepcie_ioctl(struct file *file, unsigned int cmd,
 
 		chan->dma.reader_sw_count = m.sw_count;
 		litepcie_dma_update_level_stats(&chan->dma);
+	}
+	break;
+	case LITEPCIE_IOCTL_CHAN_INFO:
+	{
+		struct litepcie_ioctl_chan_info m;
+
+		memset(&m, 0, sizeof(m));
+		m.index    = chan->index;
+		m.channels = dev->channels;
+		if (copy_to_user((void *)arg, &m, sizeof(m)))
+			ret = -EFAULT;
 	}
 	break;
 	case LITEPCIE_IOCTL_DMA_STATS:
@@ -2459,7 +2525,10 @@ static int litepcie_pci_probe(struct pci_dev *dev, const struct pci_device_id *i
 		litepcie_dev->irqs += 1;
 	}
 
-	litepcie_dev->channels = DMA_CHANNELS;
+	litepcie_dev->channels = litepcie_dma_channels(litepcie_dev);
+	litepcie_dev->sata_irq_base = 2*litepcie_dev->channels;
+	if (litepcie_dev->channels != DMA_CHANNELS)
+		dev_info(&dev->dev, "%d DMA channels\n", litepcie_dev->channels);
 
 	ret = litepcie_reserve_minors(litepcie_dev);
 	if (ret < 0) {
@@ -2476,38 +2545,9 @@ static int litepcie_pci_probe(struct pci_dev *dev, const struct pci_device_id *i
 		litepcie_dev->chan[i].dma.reader_lock = 0;
 		init_waitqueue_head(&litepcie_dev->chan[i].wait_rd);
 		init_waitqueue_head(&litepcie_dev->chan[i].wait_wr);
-		switch (i) {
-#ifdef CSR_PCIE_DMA3_BASE
-		case 3: {
-			litepcie_dev->chan[i].dma.base             = CSR_PCIE_DMA3_BASE;
-			litepcie_dev->chan[i].dma.writer_interrupt = PCIE_DMA3_WRITER_INTERRUPT;
-			litepcie_dev->chan[i].dma.reader_interrupt = PCIE_DMA3_READER_INTERRUPT;
-		}
-		break;
-#endif
-#ifdef CSR_PCIE_DMA2_BASE
-		case 2: {
-			litepcie_dev->chan[i].dma.base             = CSR_PCIE_DMA2_BASE;
-			litepcie_dev->chan[i].dma.writer_interrupt = PCIE_DMA2_WRITER_INTERRUPT;
-			litepcie_dev->chan[i].dma.reader_interrupt = PCIE_DMA2_READER_INTERRUPT;
-		}
-		break;
-#endif
-#ifdef CSR_PCIE_DMA1_BASE
-		case 1: {
-			litepcie_dev->chan[i].dma.base             = CSR_PCIE_DMA1_BASE;
-			litepcie_dev->chan[i].dma.writer_interrupt = PCIE_DMA1_WRITER_INTERRUPT;
-			litepcie_dev->chan[i].dma.reader_interrupt = PCIE_DMA1_READER_INTERRUPT;
-		}
-		break;
-#endif
-		default: {
-			litepcie_dev->chan[i].dma.base             = CSR_PCIE_DMA0_BASE;
-			litepcie_dev->chan[i].dma.writer_interrupt = PCIE_DMA0_WRITER_INTERRUPT;
-			litepcie_dev->chan[i].dma.reader_interrupt = PCIE_DMA0_READER_INTERRUPT;
-		}
-		break;
-		}
+		litepcie_dev->chan[i].dma.base             = litepcie_dma_base(i);
+		litepcie_dev->chan[i].dma.writer_interrupt = LITEPCIE_DMA_WRITER_INTERRUPT(i);
+		litepcie_dev->chan[i].dma.reader_interrupt = LITEPCIE_DMA_READER_INTERRUPT(i);
 	}
 
 	/* Report the DMA ring geometry of each channel */
@@ -2697,10 +2737,10 @@ static void litepcie_pci_remove(struct pci_dev *dev)
 		if (litepcie_soc_has_sata(litepcie_dev)) {
 			/* Disable SATA interrupts */
 #ifdef SATA_SECTOR2MEM_INTERRUPT
-			litepcie_disable_interrupt(litepcie_dev, SATA_SECTOR2MEM_INTERRUPT);
+			litepcie_disable_interrupt(litepcie_dev, LITEPCIE_SATA_SECTOR2MEM_INTERRUPT(litepcie_dev));
 #endif
 #ifdef SATA_MEM2SECTOR_INTERRUPT
-			litepcie_disable_interrupt(litepcie_dev, SATA_MEM2SECTOR_INTERRUPT);
+			litepcie_disable_interrupt(litepcie_dev, LITEPCIE_SATA_MEM2SECTOR_INTERRUPT(litepcie_dev));
 #endif
 		}
 #endif
