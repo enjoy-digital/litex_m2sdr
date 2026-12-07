@@ -18,6 +18,10 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**libm2sdr RFIC Backends**
+- The RF API dispatches to an RFIC backend selected from the capability board register: AD9361 code for the RFIC type `0x0` (and the gateware without the register, unchanged), the backend registered with `m2sdr_rfic_register()` for the types `0x8`-`0xf` (`libm2sdr/m2sdr_rfic.h`, installed), `M2SDR_ERR_UNSUPPORTED` without one. Backends get the RFIC/stream of the device from the PCIe DMA channel of the node (`LITEPCIE_IOCTL_CHAN_INFO`) and the `chains` register.
+- `m2sdr_get_rfic_info()`: RFIC type/name, channels, sample bits, ranges, board ID/revision, RFIC index/stream.
+
 **Multi-Chain Datapaths**
 - An RFIC core can have several stream ports (`RFICStreamPort`, `RFICCore.ports`) and a board several RFIC cores: BaseSoC builds one datapath chain per port, chain k>=1 with `header{k}`, `txrx_loopback{k}` and PCIe DMA k (`add_rfic_chains()`, `--pcie-dmas` raised to the chain count, `SDRBoard.rfic_streams`/`chain_count`).
 - Capability: `pcie_config.dmas` (DMA channels minus one) and the `chains` register (chain count, chains per RFIC), appended; both read 0 (one DMA, one chain) on the previous gateware. `m2sdr_util info` prints them.

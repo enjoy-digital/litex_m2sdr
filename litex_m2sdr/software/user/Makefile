@@ -133,6 +133,7 @@ LIBM2SDR_OBJS = \
 	libm2sdr/m2sdr_eth_flow.o \
 	libm2sdr/m2sdr_mwaitx.o \
 	libm2sdr/m2sdr_rf.o \
+	libm2sdr/m2sdr_rfic.o \
 	libm2sdr/m2sdr_sata.o \
 	libm2sdr/m2sdr_utils.o \
 	libm2sdr/m2sdr_json.o \
@@ -315,8 +316,8 @@ tests/test_m2sdr_ad9361_spi: tests/test_m2sdr_ad9361_spi.o libm2sdr/m2sdr_ad9361
 	$(CC) $(LINK_CFLAGS) $(LDFLAGS) -o $@ tests/test_m2sdr_ad9361_spi.o libm2sdr/m2sdr_ad9361_spi.o $(LITEUSB_OBJS) $(TRANSPORT_LIBS)
 
 # The test provides the AD9361 driver and the rest of libm2sdr that m2sdr_rf.c calls.
-tests/test_m2sdr_rf_abort: tests/test_m2sdr_rf_abort.o libm2sdr/m2sdr_rf.o $(LITEUSB_OBJS) | $(BUILD_FLAGS_FILE)
-	$(CC) $(LINK_CFLAGS) $(LDFLAGS) -o $@ tests/test_m2sdr_rf_abort.o libm2sdr/m2sdr_rf.o -lm $(LITEUSB_OBJS) $(TRANSPORT_LIBS)
+tests/test_m2sdr_rf_abort: tests/test_m2sdr_rf_abort.o libm2sdr/m2sdr_rf.o libm2sdr/m2sdr_rfic.o $(LITEUSB_OBJS) | $(BUILD_FLAGS_FILE)
+	$(CC) $(LINK_CFLAGS) $(LDFLAGS) -o $@ tests/test_m2sdr_rf_abort.o libm2sdr/m2sdr_rf.o libm2sdr/m2sdr_rfic.o -lm $(LITEUSB_OBJS) $(TRANSPORT_LIBS)
 
 # The test provides the eb_*() functions.
 tests/test_si5351_trim: tests/test_si5351_trim.o libm2sdr/m2sdr_si5351_i2c.o $(LITEUSB_OBJS) | $(BUILD_FLAGS_FILE)
@@ -631,6 +632,7 @@ install_dev: $(LIBM2SDR_STATIC) $(LIBM2SDR_SHARED)
 	cp -f ../kernel/*.h $(PREFIX)/include/litex_m2sdr/kernel
 	install -d $(PREFIX)/include/litex_m2sdr/libm2sdr
 	install -m 644 libm2sdr/m2sdr.h $(PREFIX)/include/litex_m2sdr/libm2sdr
+	install -m 644 libm2sdr/m2sdr_rfic.h $(PREFIX)/include/litex_m2sdr/libm2sdr
 	install -m 644 libm2sdr/m2sdr_sigmf.h $(PREFIX)/include/litex_m2sdr/libm2sdr
 	install -m 644 libm2sdr/m2sdr_cal.h $(PREFIX)/include/litex_m2sdr/libm2sdr
 	install -m 644 libm2sdr/m2sdr_fm.h $(PREFIX)/include/litex_m2sdr/libm2sdr

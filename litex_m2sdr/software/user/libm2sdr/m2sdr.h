@@ -302,6 +302,33 @@ struct m2sdr_capabilities {
     uint32_t sata_config;
 };
 
+/* RFIC of the device (m2sdr_get_rfic_info()): RFIC type of the capability board register. */
+enum m2sdr_rfic_type {
+    M2SDR_RFIC_AD9361   = 0x0, /* LiteX-M2SDR: 2T2R, 12-bit samples.                       */
+    M2SDR_RFIC_EXTERNAL = 0x8, /* 0x8-0xf: RFICs supported outside this repository, with a */
+                               /* backend from m2sdr_rfic_register() (m2sdr_rfic.h).       */
+};
+
+struct m2sdr_rfic_info {
+    enum m2sdr_rfic_type type; /* RFIC type (0x8-0xf: external).                           */
+    const char *name;          /* "AD9361", backend name, or "Unknown".                    */
+    unsigned board_id;         /* Capability board ID (0x00: LiteX-M2SDR, 0x80-0xff:       */
+                               /* boards outside this repository).                         */
+    unsigned board_revision;
+    unsigned index;            /* RFIC of the device.                                      */
+    unsigned count;            /* RFICs of the board.                                      */
+    unsigned stream;           /* Stream of the device on its RFIC (multi-stream RFICs).   */
+    unsigned rx_channels;
+    unsigned tx_channels;
+    unsigned sample_bits;      /* Significant bits of the SC16 samples.                    */
+    int64_t  rx_freq_min, rx_freq_max;         /* Hz.  */
+    int64_t  tx_freq_min, tx_freq_max;         /* Hz.  */
+    int64_t  sample_rate_min, sample_rate_max; /* SPS. */
+    int64_t  bandwidth_min, bandwidth_max;     /* Hz.  */
+    int64_t  rx_gain_min, rx_gain_max;         /* dB.  */
+    int64_t  tx_att_min, tx_att_max;           /* dB.  */
+};
+
 #define M2SDR_SATA_SERIAL_MAX   21
 #define M2SDR_SATA_FIRMWARE_MAX 9
 #define M2SDR_SATA_MODEL_MAX    41
@@ -747,6 +774,8 @@ int  m2sdr_get_device_list(struct m2sdr_devinfo *list, size_t max, size_t *count
 /* Read stable transport/path/serial/identifier metadata from an open device. */
 int  m2sdr_get_device_info(struct m2sdr_dev *dev, struct m2sdr_devinfo *info);
 int  m2sdr_get_capabilities(struct m2sdr_dev *dev, struct m2sdr_capabilities *caps);
+/* RFIC of the device: type, ranges, board and chain (AD9361 values on older gateware). */
+int  m2sdr_get_rfic_info(struct m2sdr_dev *dev, struct m2sdr_rfic_info *info);
 int  m2sdr_get_identifier(struct m2sdr_dev *dev, char *buf, size_t len);
 int  m2sdr_get_fpga_git_hash(struct m2sdr_dev *dev, uint32_t *hash);
 int  m2sdr_get_clock_info(struct m2sdr_dev *dev, struct m2sdr_clock_info *info);

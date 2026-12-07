@@ -111,6 +111,15 @@ struct m2sdr_dev {
     uint32_t loss_rx_events_base, loss_rx_words_base;
     uint32_t loss_tx_events_base, loss_tx_events_final;
     uint64_t pcie_tx_underflow_buffers;
+    /* RFIC backend (m2sdr_rfic.h): NULL for the AD9361 code of m2sdr_rf.c. Selected on the
+     * first RF call from the capability board register. */
+    int rfic_selected;
+    const struct m2sdr_rfic_ops *rfic_ops;
+    unsigned rfic_index;       /* RFIC of the device (chain of its PCIe DMA channel). */
+    unsigned rfic_count;
+    unsigned rfic_stream;      /* Stream of the device on its RFIC.                  */
+    uint32_t board_reg;        /* Capability board register (0 on older gateware).   */
+    void *rfic_priv;           /* Backend state.                                     */
     struct ad9361_rf_phy *ad9361_phy;
     bool ad9361_phy_bound; /* owned by the m2sdr_rf_bind() caller */
     /* Per-device snapshot of the AD9361_InitParam used at RF bring-up.

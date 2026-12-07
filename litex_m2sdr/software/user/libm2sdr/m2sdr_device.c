@@ -21,6 +21,7 @@
 
 #include "csr.h"
 #include "m2sdr_internal.h"
+#include "m2sdr_rfic_internal.h"
 
 /* Defines */
 /*---------*/
@@ -906,6 +907,7 @@ void m2sdr_close(struct m2sdr_dev *dev)
         return;
 
     m2sdr_stream_cleanup(dev);
+    m2sdr_rfic_close(dev); /* Backend state, with the device still open. */
     if (dev->fd >= 0) {
         close(dev->fd);
         dev->fd = -1;
@@ -2234,6 +2236,10 @@ int m2sdr_set_sample_format(struct m2sdr_dev *dev, enum m2sdr_format format)
     }
 #endif
 
+    /* RFIC backends: SC16 samples, the 8-bit packing is in the AD9361 datapath. */
+    if (m2sdr_rfic_ops_get(dev))
+        return mode == 0 ? M2SDR_ERR_OK : M2SDR_ERR_UNSUPPORTED;
+
 #ifdef CSR_AD9361_BITMODE_ADDR
     if (m2sdr_reg_write(dev, CSR_AD9361_BITMODE_ADDR, mode) != 0)
         return M2SDR_ERR_IO;
@@ -2290,6 +2296,7 @@ int m2sdr_set_rfic_data_loopback(struct m2sdr_dev *dev, bool enable)
 
     if (!dev)
         return M2SDR_ERR_INVAL;
+    M2SDR_RFIC_DISPATCH(dev, set_data_loopback, dev, enable);
 
 #if defined(CSR_AD9361_PHY_CONTROL_ADDR) && \
     defined(CSR_AD9361_PHY_CONTROL_LOOPBACK_OFFSET) && \
@@ -2320,6 +2327,7 @@ int m2sdr_get_rfic_data_loopback(struct m2sdr_dev *dev, bool *enabled)
 
     if (!dev || !enabled)
         return M2SDR_ERR_INVAL;
+    M2SDR_RFIC_DISPATCH(dev, get_data_loopback, dev, enabled);
 
 #if defined(CSR_AD9361_PHY_CONTROL_ADDR) && \
     defined(CSR_AD9361_PHY_CONTROL_LOOPBACK_OFFSET) && \

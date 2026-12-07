@@ -387,6 +387,28 @@ disciplines it.
 
 `m2sdr_strerror()` returns a short text for a code.
 
+### RFIC backends {#sw-lib-rfic}
+
+The RF functions (`m2sdr_apply_config()`, `m2sdr_set_frequency()`, `m2sdr_set_gain()`, ...) run
+the AD9361 code of the library. On the first RF call, the library reads the RFIC type of the
+capability board register ([Capability registers](#soc-capability)):
+
+| RFIC type    | RF functions                                                                |
+|-----------------|----------------------------------------------------------------------------------|
+| `0x0`        | AD9361 code. Also on a bitstream without the board register                 |
+| `0x8`-`0xf`  | Backend registered for the type, `M2SDR_ERR_UNSUPPORTED` without one        |
+
+A backend is a table of functions (`struct m2sdr_rfic_ops`, `libm2sdr/m2sdr_rfic.h`, installed
+with the library headers), registered before `m2sdr_open()` with
+`m2sdr_rfic_register(type, &ops)`. A function the table leaves NULL returns
+`M2SDR_ERR_UNSUPPORTED`. The backend reaches the registers with `m2sdr_reg_read()` and
+`m2sdr_reg_write()`, and gets the RFIC and stream of the device with `m2sdr_rfic_index()` and
+`m2sdr_rfic_stream()`: on a board with several datapath chains, `/dev/m2sdrN` is the chain of DMA
+channel N, RFIC N / streams per RFIC and stream N % streams per RFIC (`capability_chains`).
+
+`m2sdr_get_rfic_info()` describes the RFIC of the device: type and name, channels, sample bits,
+frequency, rate, bandwidth and gain ranges, board ID and revision, RFIC index and stream.
+
 ### Examples {#sw-lib-examples}
 
 Short programs in `litex_m2sdr/doc/libm2sdr/` show the API. They are built with

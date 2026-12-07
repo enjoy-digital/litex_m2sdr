@@ -33,6 +33,7 @@ bool ad9361_wide_bbf_tune(struct ad9361_rf_phy *phy, uint32_t bbbw);
 #include "m2sdr_ad9361_spi.h"
 #include "m2sdr_config.h"
 #include "m2sdr_internal.h"
+#include "m2sdr_rfic_internal.h"
 #include "m2sdr_si5351_i2c.h"
 #include "platform.h"
 
@@ -2376,6 +2377,7 @@ static int m2sdr_apply_config_unguarded(struct m2sdr_dev *dev, const struct m2sd
 
 int m2sdr_apply_config(struct m2sdr_dev *dev, const struct m2sdr_config *cfg)
 {
+    M2SDR_RFIC_DISPATCH(dev, apply_config, dev, cfg);
     M2SDR_RF_RETURN_GUARDED(dev, m2sdr_apply_config_unguarded(dev, cfg));
 }
 
@@ -2407,6 +2409,7 @@ static int m2sdr_apply_config_if_needed_unguarded(struct m2sdr_dev *dev,
 
 int m2sdr_apply_config_if_needed(struct m2sdr_dev *dev, const struct m2sdr_config *cfg)
 {
+    M2SDR_RFIC_DISPATCH(dev, apply_config, dev, cfg);
     M2SDR_RF_RETURN_GUARDED(dev, m2sdr_apply_config_if_needed_unguarded(dev, cfg));
 }
 
@@ -2445,6 +2448,7 @@ static int m2sdr_set_frequency_unguarded(struct m2sdr_dev *dev, enum m2sdr_direc
 
 int m2sdr_set_frequency(struct m2sdr_dev *dev, enum m2sdr_direction direction, uint64_t freq)
 {
+    M2SDR_RFIC_DISPATCH(dev, set_frequency, dev, direction, freq);
     M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_frequency_unguarded(dev, direction, freq));
 }
 
@@ -2524,6 +2528,7 @@ static int m2sdr_set_sample_rate_unguarded(struct m2sdr_dev *dev, int64_t rate)
 
 int m2sdr_set_sample_rate(struct m2sdr_dev *dev, int64_t rate)
 {
+    M2SDR_RFIC_DISPATCH(dev, set_sample_rate, dev, rate);
     M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_sample_rate_unguarded(dev, rate));
 }
 
@@ -2551,6 +2556,7 @@ static int m2sdr_set_bandwidth_unguarded(struct m2sdr_dev *dev, int64_t bw)
 
 int m2sdr_set_bandwidth(struct m2sdr_dev *dev, int64_t bw)
 {
+    M2SDR_RFIC_DISPATCH(dev, set_bandwidth, dev, bw);
     M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_bandwidth_unguarded(dev, bw));
 }
 
@@ -2745,6 +2751,7 @@ static int m2sdr_set_channel_mode_unguarded(struct m2sdr_dev *dev, unsigned chan
 int m2sdr_set_channel_mode(struct m2sdr_dev *dev, unsigned channel_count,
                            unsigned rx_channel, unsigned tx_channel)
 {
+    M2SDR_RFIC_DISPATCH(dev, set_channel_mode, dev, channel_count, rx_channel, tx_channel);
     M2SDR_RF_RETURN_GUARDED(dev,
         m2sdr_set_channel_mode_unguarded(dev, channel_count, rx_channel, tx_channel));
 }
@@ -2783,6 +2790,7 @@ static int m2sdr_get_sample_rate_unguarded(struct m2sdr_dev *dev, int64_t *rate)
 
 int m2sdr_get_sample_rate(struct m2sdr_dev *dev, int64_t *rate)
 {
+    M2SDR_RFIC_DISPATCH(dev, get_sample_rate, dev, rate);
     M2SDR_RF_RETURN_GUARDED(dev, m2sdr_get_sample_rate_unguarded(dev, rate));
 }
 
@@ -2824,6 +2832,7 @@ static int m2sdr_set_gain_unguarded(struct m2sdr_dev *dev, enum m2sdr_direction 
 
 int m2sdr_set_gain(struct m2sdr_dev *dev, enum m2sdr_direction direction, int64_t gain)
 {
+    M2SDR_RFIC_DISPATCH(dev, set_gain, dev, direction, gain);
     M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_gain_unguarded(dev, direction, gain));
 }
 
@@ -2865,6 +2874,7 @@ static int m2sdr_set_rx_gain_mode_unguarded(struct m2sdr_dev *dev, unsigned chan
 
 int m2sdr_set_rx_gain_mode(struct m2sdr_dev *dev, unsigned channel, enum m2sdr_rx_gain_mode mode)
 {
+    M2SDR_RFIC_DISPATCH(dev, set_rx_gain_mode, dev, channel, mode);
     M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_rx_gain_mode_unguarded(dev, channel, mode));
 }
 
@@ -2892,6 +2902,7 @@ static int m2sdr_get_rx_gain_mode_unguarded(struct m2sdr_dev *dev, unsigned chan
 
 int m2sdr_get_rx_gain_mode(struct m2sdr_dev *dev, unsigned channel, enum m2sdr_rx_gain_mode *mode)
 {
+    M2SDR_RFIC_DISPATCH(dev, get_rx_gain_mode, dev, channel, mode);
     M2SDR_RF_RETURN_GUARDED(dev, m2sdr_get_rx_gain_mode_unguarded(dev, channel, mode));
 }
 
@@ -2939,6 +2950,7 @@ static int m2sdr_set_rx_gain_chan_unguarded(struct m2sdr_dev *dev, unsigned chan
 
 int m2sdr_set_rx_gain_chan(struct m2sdr_dev *dev, unsigned channel, int64_t gain)
 {
+    M2SDR_RFIC_DISPATCH(dev, set_rx_gain_chan, dev, channel, gain);
     M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_rx_gain_chan_unguarded(dev, channel, gain));
 }
 
@@ -2969,6 +2981,7 @@ static int m2sdr_set_rfic_loopback_unguarded(struct m2sdr_dev *dev, uint8_t mode
 
 int m2sdr_set_rfic_loopback(struct m2sdr_dev *dev, uint8_t mode)
 {
+    M2SDR_RFIC_DISPATCH(dev, set_rfic_loopback, dev, mode);
     M2SDR_RF_RETURN_GUARDED(dev, m2sdr_set_rfic_loopback_unguarded(dev, mode));
 }
 

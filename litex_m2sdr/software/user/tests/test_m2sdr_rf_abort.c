@@ -25,6 +25,7 @@
 #include "etherbone.h"
 #include "m2sdr.h"
 #include "m2sdr_internal.h"
+#include "m2sdr_rfic_internal.h"
 #include "m2sdr_si5351_i2c.h"
 #include "platform.h"
 
@@ -39,6 +40,7 @@ static bool link_down;
 static long back_in_driver; /* failed transfers that returned into the driver */
 static long late_after;     /* transfers after which the clock is past the deadline, or NO_CUT */
 static uint32_t prbs_tx;    /* FPGA control that puts its PRBS in place of the TX stream */
+static uint32_t board_reg;  /* Capability board register (0: LiteX-M2SDR, AD9361) */
 
 /* Link ---------------------------------------------------------------------- */
 
@@ -250,6 +252,8 @@ int m2sdr_reg_read(struct m2sdr_dev *dev, uint32_t addr, uint32_t *val)
     (void)dev;
     if (addr == CSR_AD9361_PRBS_TX_ADDR)
         *val = prbs_tx;
+    else if (addr == CSR_CAPABILITY_BOARD_ADDR)
+        *val = board_reg;
     else
         *val = (addr == CSR_AD9361_PRBS_RX_ADDR) ? 1 : 0;
     return 0;
@@ -469,6 +473,7 @@ static int fresh_dev(const struct call *call)
     back_in_driver = 0;
     late_after     = NO_CUT;
     prbs_tx        = 0;
+    board_reg      = 0;
     return call->brings_up ? M2SDR_ERR_OK : bring_up(&dev);
 }
 
@@ -593,6 +598,102 @@ static int test_bound_scan_leaves_no_prbs(void)
     return 0;
 }
 
+/* RFIC Backends ------------------------------------------------------------ */
+
+static unsigned backend_calls;
+static unsigned backend_closes;
+
+static int fake_apply_config(struct m2sdr_dev *d, const struct m2sdr_config *cfg)
+{
+    (void)d;
+    (void)cfg;
+    backend_calls++;
+    return M2SDR_ERR_OK;
+}
+
+static int fake_set_frequency(struct m2sdr_dev *d, enum m2sdr_direction direction, uint64_t freq)
+{
+    (void)d;
+    (void)direction;
+    (void)freq;
+    backend_calls++;
+    return M2SDR_ERR_OK;
+}
+
+static int fake_get_info(struct m2sdr_dev *d, struct m2sdr_rfic_info *info)
+{
+    (void)d;
+    info->rx_channels = 4;
+    info->sample_bits = 16;
+    return M2SDR_ERR_OK;
+}
+
+static void fake_close(struct m2sdr_dev *d)
+{
+    (void)d;
+    backend_closes++;
+}
+
+static const struct m2sdr_rfic_ops fake_ops = {
+    .name          = "Fake",
+    .apply_config  = fake_apply_config,
+    .close         = fake_close,
+    .get_info      = fake_get_info,
+    .set_frequency = fake_set_frequency,
+};
+
+static uint32_t board_value(unsigned board_id, unsigned rfic_type)
+{
+    return (board_id  << CSR_CAPABILITY_BOARD_BOARD_ID_OFFSET)  |
+           (rfic_type << CSR_CAPABILITY_BOARD_RFIC_TYPE_OFFSET) |
+           (1u        << CSR_CAPABILITY_BOARD_RFIC_COUNT_OFFSET);
+}
+
+/* The RF calls of an external RFIC go to its registered backend, none to the AD9361 code; an
+ * external RFIC without backend is unsupported; the AD9361 types are not registrable. */
+static int test_rfic_backends(void)
+{
+    static const struct call no_bring_up = { .brings_up = true };
+    struct m2sdr_rfic_info info;
+
+    if (m2sdr_rfic_register(M2SDR_RFIC_AD9361, &fake_ops) != M2SDR_ERR_INVAL ||
+        m2sdr_rfic_register(0x10, &fake_ops) != M2SDR_ERR_INVAL ||
+        m2sdr_rfic_register(M2SDR_RFIC_EXTERNAL, &fake_ops) != M2SDR_ERR_OK)
+        return 1;
+
+    /* Registered backend. */
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK)
+        return 1;
+    board_reg = board_value(0x80, M2SDR_RFIC_EXTERNAL);
+    if (bring_up(&dev) != M2SDR_ERR_OK || set_rx_frequency(&dev) != M2SDR_ERR_OK ||
+        backend_calls != 2 || xfers != 0)
+        return 1;
+    if (set_sample_rate(&dev) != M2SDR_ERR_UNSUPPORTED || xfers != 0)
+        return 1;
+    if (m2sdr_get_rfic_info(&dev, &info) != M2SDR_ERR_OK || info.type != M2SDR_RFIC_EXTERNAL ||
+        strcmp(info.name, "Fake") != 0 || info.board_id != 0x80 || info.rx_channels != 4 ||
+        info.sample_bits != 16)
+        return 1;
+    m2sdr_rfic_close(&dev);
+    if (backend_closes != 1)
+        return 1;
+
+    /* External RFIC without backend. */
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK)
+        return 1;
+    board_reg = board_value(0x81, M2SDR_RFIC_EXTERNAL + 1);
+    if (bring_up(&dev) != M2SDR_ERR_UNSUPPORTED || set_rx_frequency(&dev) != M2SDR_ERR_UNSUPPORTED ||
+        xfers != 0 || m2sdr_get_rfic_info(&dev, &info) != M2SDR_ERR_UNSUPPORTED)
+        return 1;
+
+    /* LiteX-M2SDR: AD9361 code. */
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK || bring_up(&dev) != M2SDR_ERR_OK || xfers == 0 ||
+        m2sdr_get_rfic_info(&dev, &info) != M2SDR_ERR_OK || info.type != M2SDR_RFIC_AD9361 ||
+        info.sample_bits != 12)
+        return 1;
+    return m2sdr_rfic_register(M2SDR_RFIC_EXTERNAL, NULL);
+}
+
 int main(void)
 {
     int out, null;
@@ -618,6 +719,10 @@ int main(void)
     }
     if (test_bound_scan_leaves_no_prbs() != 0)
         return 1;
+    if (test_rfic_backends() != 0) {
+        fprintf(stderr, "test_rfic_backends failed\n");
+        return 1;
+    }
     free(dev.rf_init_param);
 
     fflush(stdout);
