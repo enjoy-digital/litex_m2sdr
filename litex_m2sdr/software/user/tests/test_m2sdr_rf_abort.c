@@ -41,6 +41,7 @@ static long back_in_driver; /* failed transfers that returned into the driver */
 static long late_after;     /* transfers after which the clock is past the deadline, or NO_CUT */
 static uint32_t prbs_tx;    /* FPGA control that puts its PRBS in place of the TX stream */
 static uint32_t board_reg;  /* Capability board register (0: LiteX-M2SDR, AD9361) */
+static long si5351_configs; /* SI5351 configurations written */
 
 /* Link ---------------------------------------------------------------------- */
 
@@ -294,6 +295,7 @@ bool m2sdr_si5351_i2c_config_checked(void *conn, uint8_t i2c_addr, const uint8_t
     (void)i2c_addr;
     (void)i2c_config;
     (void)i2c_length;
+    si5351_configs++;
     return true;
 }
 
@@ -474,6 +476,7 @@ static int fresh_dev(const struct call *call)
     late_after     = NO_CUT;
     prbs_tx        = 0;
     board_reg      = 0;
+    si5351_configs = 0;
     return call->brings_up ? M2SDR_ERR_OK : bring_up(&dev);
 }
 
@@ -694,6 +697,33 @@ static int test_rfic_backends(void)
     return m2sdr_rfic_register(M2SDR_RFIC_EXTERNAL, NULL);
 }
 
+/* The SI5351 of the LiteX-M2SDR (also on gateware without the board register) is configured, a
+ * board without one (external board with an AD9361) gets the AD9361 code only, from its internal
+ * reference. */
+static int test_si5351_only_when_present(void)
+{
+    static const struct call no_bring_up = { .brings_up = true };
+    struct m2sdr_config cfg;
+
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK || !m2sdr_board_has_si5351(&dev) ||
+        bring_up(&dev) != M2SDR_ERR_OK || si5351_configs == 0)
+        return 1;
+
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK)
+        return 1;
+    board_reg = board_value(0x80, M2SDR_RFIC_AD9361);
+    if (m2sdr_board_has_si5351(&dev) || bring_up(&dev) != M2SDR_ERR_OK || si5351_configs != 0 ||
+        xfers == 0 || m2sdr_set_refclk_ppm(&dev, 1.0) != M2SDR_ERR_UNSUPPORTED)
+        return 1;
+
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK)
+        return 1;
+    board_reg = board_value(0x80, M2SDR_RFIC_AD9361);
+    m2sdr_config_init(&cfg);
+    cfg.clock_source = M2SDR_CLOCK_SOURCE_EXTERNAL;
+    return m2sdr_apply_config(&dev, &cfg) == M2SDR_ERR_UNSUPPORTED && si5351_configs == 0 ? 0 : 1;
+}
+
 int main(void)
 {
     int out, null;
@@ -719,6 +749,10 @@ int main(void)
     }
     if (test_bound_scan_leaves_no_prbs() != 0)
         return 1;
+    if (test_si5351_only_when_present() != 0) {
+        fprintf(stderr, "test_si5351_only_when_present failed\n");
+        return 1;
+    }
     if (test_rfic_backends() != 0) {
         fprintf(stderr, "test_rfic_backends failed\n");
         return 1;

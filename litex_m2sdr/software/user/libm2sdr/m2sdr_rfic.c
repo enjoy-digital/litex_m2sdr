@@ -139,6 +139,14 @@ const struct m2sdr_rfic_ops *m2sdr_rfic_ops_get(struct m2sdr_dev *dev)
     return dev->rfic_ops;
 }
 
+int m2sdr_board_has_si5351(struct m2sdr_dev *dev)
+{
+    if (!dev)
+        return 0;
+    m2sdr_rfic_ops_get(dev); /* Reads the board register on the first call. */
+    return BOARD_FIELD(dev->board_reg, BOARD_ID) == 0; /* LiteX-M2SDR. */
+}
+
 void m2sdr_rfic_close(struct m2sdr_dev *dev)
 {
     if (!dev)

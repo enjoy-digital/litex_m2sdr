@@ -1038,8 +1038,10 @@ SoapyLiteXM2SDR::SoapyLiteXM2SDR(const SoapySDR::Kwargs &args)
 
         /* Initialize SI5351 Clocking */
 #ifdef CSR_SI5351_BASE
-        SoapySDR::log(SOAPY_SDR_INFO, "Initializing SI5351");
-        applyClockSource(_clock_source);
+        if (m2sdr_board_has_si5351(_dev)) {
+            SoapySDR::log(SOAPY_SDR_INFO, "Initializing SI5351");
+            applyClockSource(_clock_source);
+        }
 #endif
 
         /* Power-up AD9361 */
@@ -2457,6 +2459,12 @@ static void select_si5351_config(const std::string &source, int64_t refclk_hz,
 void SoapyLiteXM2SDR::applyClockSource(const std::string &source)
 {
 #ifdef CSR_SI5351_BASE
+    if (!m2sdr_board_has_si5351(_dev)) {
+        /* Fixed RFIC reference on the board. */
+        if (source != "internal")
+            throw std::runtime_error("clock source " + source + ": this board has no SI5351, only internal");
+        return;
+    }
     /* Reference input of the SI5351: its XO (SI5351B), or the CLKIN of the SI5351C, fed
      * by the uFL connector or by the FPGA. */
     auto select_input = [this](const std::string &input) {
@@ -2510,6 +2518,8 @@ void SoapyLiteXM2SDR::applyClockSource(const std::string &source)
 
 std::vector<std::string> SoapyLiteXM2SDR::listClockSources(void) const
 {
+    if (!m2sdr_board_has_si5351(_dev))
+        return {"internal"}; /* Fixed RFIC reference on the board. */
     return {"internal", "external", "fpga"};
 }
 
@@ -2626,7 +2636,7 @@ bool SoapyLiteXM2SDR::referenceLocked(void) const
         return true;
 
 #ifdef CSR_SI5351_BASE
-    {
+    if (m2sdr_board_has_si5351(_dev)) {
         /* SI5351 status register 0: SYS_INIT (bit 7) reports the device
          * still initializing, LOS_CLKIN (bit 4) a missing 10 MHz CLKIN.
          * The PLL loss-of-lock bits are ignored: the unused PLL reports a
@@ -3087,6 +3097,8 @@ void SoapyLiteXM2SDR::writeSetting(const std::string &key, const std::string &va
 #ifdef CSR_SI5351_BASE
     if (key == "refclk_ppm") {
         std::lock_guard<std::mutex> lock(_mutex);
+        if (!m2sdr_board_has_si5351(_dev))
+            throw std::runtime_error("refclk_ppm: this board has no SI5351");
         if (_refclk_ppm_rfic)
             throw std::runtime_error("refclk_ppm: no run-time retrim with refclk_ppm_mode=rfic "
                 "(the default when refclk_ppm is given at the open): open with refclk_ppm_mode=si5351");

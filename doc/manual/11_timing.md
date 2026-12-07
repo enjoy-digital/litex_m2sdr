@@ -94,6 +94,12 @@ The clock source is the `--sync` option of `m2sdr_rf` and the `clock_source` arg
 SoapySDR driver, described in [Software](#software). The software has configurations for an
 RFIC reference of 38.4 MHz and of 40 MHz.
 
+The software configures the SI5351 when the capability board register gives the board ID of the
+LiteX-M2SDR (`0x00`, also read on a bitstream without that register): `m2sdr_board_has_si5351()`.
+A board without SI5351 has a fixed RFIC reference: only the `internal` clock source is accepted
+there, and the reference trim (`refclk_ppm`), the SI5351 commands of `m2sdr_util` and the SI5351
+part of `m2sdr_util info` return or report that the board has no SI5351.
+
 The 10 MHz clock of the FPGA comes from an MMCM fed by the 100 MHz oscillator of the board. By
 itself it is no better than this oscillator.
 
