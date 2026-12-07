@@ -117,13 +117,11 @@ class TimeGenerator(LiteXModule):
                 ("``0b1``", "Sync (Re-)Alignment Enabled."),
             ], reset=default_pps_align),
         ])
-        self._read_time       = CSRStatus(64,  description="Read Time  (ns) (FPGA Time -> SW).")
-        self._write_time      = CSRStorage(64, description="Write Time (ns) (SW Time -> FPGA).")
-        self._time_adjustment = CSRStorage(64, description="Time Adjustment Value (ns) (SW -> FPGA).")
-        self._time_inc        = CSRStorage(32,
-            reset=self.time_inc.reset,
-            description="Time Increment in ns per tick (Q8.24 format)."
-        )
+        self._read_time        = CSRStatus(64,  description="Read Time  (ns) (FPGA Time -> SW).")
+        self._write_time       = CSRStorage(64, description="Write Time (ns) (SW Time -> FPGA).")
+        self._time_adjustment  = CSRStorage(64, description="Time Adjustment Value (ns) (SW -> FPGA).")
+        self._time_inc         = CSRStorage(32, reset=self.time_inc.reset, description="Time Increment in ns per tick (Q8.24 format).")
+        self._time_inc_nominal = CSRStatus(32,  reset=self.time_inc.reset, description="Nominal Time Increment in ns per tick (Q8.24 format) of the time clock.")
 
         # # #
 

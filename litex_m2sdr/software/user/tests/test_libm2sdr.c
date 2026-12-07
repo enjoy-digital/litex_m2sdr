@@ -855,6 +855,17 @@ static int test_refclk_ppm_rfic_helpers(void)
     if (m2sdr_time_inc_for_refclk(40000000, hz) <= nominal)
         return -1;
 
+    /* Other time clocks (ex 8 ns per tick at 125 MHz): the nominal of the board. */
+    if (m2sdr_time_inc_for_refclk_nominal(8u << 24, 38400000, 38400000) != (8u << 24))
+        return -1;
+    if (m2sdr_time_inc_for_refclk_nominal(8u << 24, 0, 38400000) != (8u << 24))
+        return -1;
+    if (m2sdr_time_inc_for_refclk_nominal(8u << 24, 38400000, m2sdr_refclk_actual_hz(38400000, 4.912)) >= (8u << 24))
+        return -1;
+    /* No device: the M2SDR nominal. */
+    if (m2sdr_get_time_inc_nominal(NULL) != nominal)
+        return -1;
+
     /* The mode is checked with the rest of the config, and off by default. */
     m2sdr_config_init(&cfg);
     if (cfg.refclk_ppm_mode != M2SDR_REFCLK_PPM_MODE_SI5351)

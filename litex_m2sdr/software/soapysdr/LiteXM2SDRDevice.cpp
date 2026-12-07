@@ -1065,7 +1065,8 @@ SoapyLiteXM2SDR::SoapyLiteXM2SDR(const SoapySDR::Kwargs &args)
      * (derived from the frequency given to the AD9361: time and sample clock stay in step). */
     if (do_init)
         litex_m2sdr_writel(_dev, CSR_TIME_GEN_TIME_INC_ADDR,
-            m2sdr_time_inc_for_refclk(_refclk_hz, init_param.reference_clk_rate));
+            m2sdr_time_inc_for_refclk_nominal(m2sdr_get_time_inc_nominal(_dev),
+                _refclk_hz, init_param.reference_clk_rate));
 #endif
     init_param.gpio_resetb        = AD9361_GPIO_RESET_PIN;
     init_param.gpio_sync          = -1;

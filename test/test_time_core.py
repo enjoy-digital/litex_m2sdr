@@ -38,6 +38,14 @@ def test_time_generator_basic_increment_and_write():
     assert samples["t2"] >= 123456789
 
 
+def test_time_generator_time_inc_nominal_follows_the_time_clock():
+    """The nominal increment register gives the host the period of the time clock (Q8.24 ns)."""
+    for clk_freq, period_ns in [(100e6, 10), (125e6, 8)]:
+        dut = TimeGenerator(clk=ClockSignal("time"), clk_freq=clk_freq, with_csr=True)
+        assert dut._time_inc_nominal.status.reset.value == (period_ns << 24)
+        assert dut._time_inc.storage.reset.value        == (period_ns << 24)
+
+
 def test_time_generator_time_domain_is_reset_less():
     """Validate the SI5351-driven time domain has no generated async reset path."""
     dut = TimeGenerator(clk=ClockSignal("time"), clk_freq=100e6, with_csr=False)
