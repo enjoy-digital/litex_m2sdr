@@ -65,7 +65,7 @@ class SDRBoard:
     fpga_index  = 0                 # FPGA index on multi-FPGA boards (0: main FPGA).
 
     # Features: host links and options the board supports, checked by BaseSoC.
-    # (pcie, pcie_ptm, eth, sata, usb3, wr, gpio, pps_input).
+    # (pcie, pcie_ptm, eth, sata, usb3, wr, gpio, pps_input, rfic_oversampling).
     features    = {"pcie"}
     pcie_lanes  = [1]              # Supported PCIe lane counts (first: default).
     pcie_gens   = [2, 1]           # Supported PCIe generations (first: default).
@@ -105,16 +105,18 @@ class SDRBoard:
     # Checks ---------------------------------------------------------------------------------------
 
     def check(self, with_pcie=False, with_pcie_ptm=False, pcie_lanes=1, with_eth=False,
-        with_sata=False, with_usb3=False, with_white_rabbit=False, with_gpio=False, **kwargs):
+        with_sata=False, with_usb3=False, with_white_rabbit=False, with_gpio=False,
+        with_rfic_oversampling=False, **kwargs):
         """Reject the options the board does not support (BaseSoC keyword arguments)."""
         options = {
-            "pcie"     : ("PCIe",         with_pcie),
-            "pcie_ptm" : ("PCIe PTM",     with_pcie_ptm),
-            "eth"      : ("Ethernet",     with_eth),
-            "sata"     : ("SATA",         with_sata),
-            "usb3"     : ("USB3",         with_usb3),
-            "wr"       : ("White Rabbit", with_white_rabbit),
-            "gpio"     : ("GPIO",         with_gpio),
+            "pcie"              : ("PCIe",              with_pcie),
+            "pcie_ptm"          : ("PCIe PTM",          with_pcie_ptm),
+            "eth"               : ("Ethernet",          with_eth),
+            "sata"              : ("SATA",              with_sata),
+            "usb3"              : ("USB3",              with_usb3),
+            "wr"                : ("White Rabbit",      with_white_rabbit),
+            "gpio"              : ("GPIO",              with_gpio),
+            "rfic_oversampling" : ("RFIC oversampling", with_rfic_oversampling),
         }
         for feature, (description, enabled) in options.items():
             if enabled and feature not in self.features:
@@ -143,6 +145,16 @@ class SDRBoard:
         if len(set(self.csr_map.values())) != len(self.csr_map):
             raise ValueError(f"The {self.name} board CSR map uses a location twice.")
         return self.csr_map
+
+    # RFICs ----------------------------------------------------------------------------------------
+
+    def datapath_width(self, with_rfic_oversampling=False):
+        """Width of the RFIC sample datapath (header, loopback, crossbar, PCIe DMA)."""
+        return 128 if with_rfic_oversampling else 64
+
+    def create_rfics(self, soc, sys_clk_freq):
+        """RFIC cores of the board as a list of (name, RFICCore), None for the AD9361 of BaseSoC."""
+        return None
 
     # Platform -------------------------------------------------------------------------------------
 

@@ -146,7 +146,7 @@ class CRG(LiteXModule):
 class M2SDRBoard(SDRBoard):
     name       = "m2sdr"
     board_id   = BOARD_ID_M2SDR
-    features   = {"pcie", "pcie_ptm", "eth", "sata", "usb3", "wr", "gpio", "pps_input"}
+    features   = {"pcie", "pcie_ptm", "eth", "sata", "usb3", "wr", "gpio", "pps_input", "rfic_oversampling"}
     pcie_lanes = [1, 2, 4]
 
     def __init__(self, variant="m2"):
