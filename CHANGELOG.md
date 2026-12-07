@@ -21,6 +21,9 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 **Adding A Board**
 - Manual: Adding a board chapter (board descriptor, RFIC core, capability IDs, register locations, registration and build, libm2sdr backend), with a buildable example board and backend (`doc/examples/`), checked by `test/test_example_board.py`.
 
+**Kernel Driver: UltraScale+ Device IDs**
+- The kernel driver also binds to the PCIe device IDs of the LitePCIe UltraScale+ PHY (Gen2/Gen3/Gen4, x1 to x16, those of the LitePCIe driver), for the boards outside this repository. LiteX-M2SDR: unchanged.
+
 **SoC Module And External Boards**
 - `BaseSoC` (and `get_rfic_clk_freq()`, `get_eth_phy_kwargs()`) moved to `litex_m2sdr/soc.py`; `litex_m2sdr.py` is the command line and still exports them. Generated gateware unchanged.
 - Board registry open to other packages: `litex_m2sdr.boards.register_board(name, SDRBoard subclass)`, `litex_m2sdr.py --board-module=<module or .py file>` (repeatable) and `--revision` (`SDRBoard(revision=...)`, in the build name).
