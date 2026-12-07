@@ -16,8 +16,14 @@ from migen import *
 
 from litex.soc.cores.gpio      import GPIOOut
 from litex.soc.cores.spi_flash import S7SPIFlash
+from litex.soc.cores.icap      import ICAP
+from litex.soc.cores.xadc      import S7SystemMonitor
+from litex.soc.cores.dna       import S7DNA
+
+from litepcie.phy.s7pciephy import S7PCIEPHY
 
 from litex_m2sdr.gateware.time import TimeGenerator
+from litex_m2sdr.gateware.pcie import add_s7_pcie_timing_constraints
 
 # Board --------------------------------------------------------------------------------------------
 
@@ -40,7 +46,18 @@ class SDRBoard:
     # Features: host links and options the board supports, checked by BaseSoC.
     # (pcie, pcie_ptm, eth, sata, usb3, wr, gpio, pps_input).
     features    = {"pcie"}
-    pcie_lanes  = [1]              # Supported PCIe lane counts.
+    pcie_lanes  = [1]              # Supported PCIe lane counts (first: default).
+    pcie_gens   = [2, 1]           # Supported PCIe generations (first: default).
+
+    # FPGA family ("s7": 7-Series, "usp": UltraScale+) and default system clock (None: from the
+    # host links, see litex_m2sdr.py).
+    fpga_family  = "s7"
+    sys_clk_freq = None
+
+    # CSR bus address width: 15 gives 64 locations of 0x800 bytes (0x20000, the SATA host buffer
+    # follows), 16 gives 128 locations on the boards that need more blocks (no SATA there). The
+    # addresses of the blocks (location * 0x800) do not depend on it.
+    csr_address_width = 15
 
     def __del__(self):
         # Migen's tracer skips the objects with a __del__ method when it names signals from the
@@ -73,6 +90,12 @@ class SDRBoard:
         for feature, (description, enabled) in options.items():
             if enabled and feature not in self.features:
                 raise ValueError(f"{description} is not supported on the {self.name} board.")
+        pcie_gen = kwargs.get("pcie_gen", self.pcie_gens[0])
+        if with_pcie and (pcie_gen > 2) and (self.fpga_family == "s7"):
+            raise ValueError(f"PCIe Gen{pcie_gen} needs an UltraScale+ FPGA.")
+        if with_pcie and pcie_gen not in self.pcie_gens:
+            raise ValueError(f"The {self.name} board supports PCIe Gen{'/Gen'.join(map(str, self.pcie_gens))}: "
+                f"use --pcie-gen={self.pcie_gens[0]}.")
         if with_pcie and pcie_lanes not in self.pcie_lanes:
             raise ValueError(f"The {self.name} board supports PCIe x{'/x'.join(map(str, self.pcie_lanes))}: "
                 f"use --pcie-lanes={self.pcie_lanes[0]}.")
@@ -134,10 +157,54 @@ class SDRBoard:
                 setattr(pads, name, getattr(self.flash_pads, name))
         return S7SPIFlash(pads, sys_clk_freq, 25e6)
 
+    # FPGA Utilities -------------------------------------------------------------------------------
+
+    def create_icap(self, soc, sys_clk_freq):
+        return ICAP()
+
+    def create_xadc(self, soc):
+        return S7SystemMonitor()
+
+    def create_dna(self, soc):
+        return S7DNA()
+
     # PCIe -----------------------------------------------------------------------------------------
 
     def request_pcie_pads(self, platform, pcie_lanes):
         return platform.request(f"pcie_x{pcie_lanes}")
+
+    def pcie_phy_data_width(self, pcie_lanes):
+        """Data width of the PCIe PHY (and of the LitePCIe endpoint)."""
+        return {1: 64, 2: 64, 4: 128}[pcie_lanes]
+
+    def create_pcie_phy(self, soc, pcie_lanes, pcie_gen, with_pcie_ptm=False):
+        """PCIe PHY (7-Series hard IP); configured by configure_pcie_phy()."""
+        return S7PCIEPHY(soc.platform, self.request_pcie_pads(soc.platform, pcie_lanes),
+            data_width                = self.pcie_phy_data_width(pcie_lanes),
+            bar0_size                 = 0x10_0000,
+            with_ptm                  = with_pcie_ptm,
+            cd                        = "sys",
+            pclk_mux_direct_from_mmcm = (pcie_lanes == 1),
+        )
+
+    def configure_pcie_phy(self, soc, pcie_lanes, pcie_gen):
+        phy = soc.pcie_phy
+        soc.comb += ClockSignal("refclk_pcie").eq(phy.pcie_refclk)
+        self.add_pcie_gt_constraints(soc, pcie_lanes)
+        phy.update_config({
+            "PCIe_Blk_Locn"            : "X0Y0",
+            "Base_Class_Menu"          : "Wireless_controller",
+            "Sub_Class_Interface_Menu" : "RF_controller",
+            "Class_Code_Base"          : "0D",
+            "Class_Code_Sub"           : "10",
+            "Bar0_Scale"               : "Megabytes",
+            "Bar0_Size"                : 1,
+            "Link_Speed"               : {1: "2.5_GT/s", 2: "5.0_GT/s"}[pcie_gen],
+            "Trgt_Link_Speed"          : {1: "4'h1",     2: "4'h2"}[pcie_gen],
+        })
+
+    def add_pcie_timing_constraints(self, soc, pcie_lanes):
+        add_s7_pcie_timing_constraints(soc.platform, pcie_lanes=pcie_lanes)
 
     def add_pcie_gt_constraints(self, soc, pcie_lanes):
         pass

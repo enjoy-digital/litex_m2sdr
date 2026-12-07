@@ -88,3 +88,30 @@ def test_capability_reports_the_flash_image_size():
     assert Capability(**kwargs)._flash_image_size.status.reset.value == 0
     dut = Capability(**kwargs, flash_image_size=0x00800000)
     assert dut._flash_image_size.status.reset.value == 0x00800000
+
+
+def test_capability_encodes_pcie_gen3_gen4_and_x8():
+    """PCIe speed Gen3/Gen4 and x8 lanes encodings (UltraScale+ boards)."""
+    kwargs = dict(
+        api_version_str="1.2",
+        pcie_enabled=True,
+        pcie_ptm=False,
+        eth_enabled=False,
+        eth_speed="1000basex",
+        eth_ptp=False,
+        eth_ptp_rfic_clock=False,
+        sata_enabled=False,
+        sata_gen="gen1",
+        sata_mode="read-only",
+        gpio_enabled=False,
+        wr_enabled=False,
+        timed_tx=True,
+        variant="m2",
+        jtagbone=True,
+        eth_sfp=0,
+        wr_sfp=1,
+    )
+    for speed, lanes, speed_value, lanes_value in [("gen2", 4, 1, 2), ("gen3", 8, 2, 3), ("gen4", 8, 3, 3)]:
+        dut = Capability(**kwargs, pcie_speed=speed, pcie_lanes=lanes)
+        assert dut._pcie_config.fields.speed.reset.value == speed_value
+        assert dut._pcie_config.fields.lanes.reset.value == lanes_value

@@ -83,20 +83,22 @@ class Capability(LiteXModule):
 
         # PCIe Config.
         # ------------
-        pcie_speed_map  = {"gen1": 0, "gen2": 1}
-        pcie_lanes_map  = {1: 0, 2: 1, 4: 2}
+        pcie_speed_map  = {"gen1": 0, "gen2": 1, "gen3": 2, "gen4": 3}
+        pcie_lanes_map  = {1: 0, 2: 1, 4: 2, 8: 3}
         pcie_speed_value = pcie_speed_map[pcie_speed] if pcie_enabled else 0
         pcie_lanes_value = pcie_lanes_map[pcie_lanes] if pcie_enabled else 0
         self._pcie_config = CSRStatus(32, fields=[
             CSRField("speed", size=2, offset=0, reset=pcie_speed_value, values=[
                 ("``0b00``", "Gen1"),
                 ("``0b01``", "Gen2"),
+                ("``0b10``", "Gen3"),
+                ("``0b11``", "Gen4"),
             ], description="PCIe speed configuration."),
             CSRField("lanes", size=2, offset=2, reset=pcie_lanes_value, values=[
                 ("``0b00``", "X1"),
                 ("``0b01``", "X2"),
                 ("``0b10``", "X4"),
-                ("``0b11``", "Reserved"),
+                ("``0b11``", "X8"),
             ], description="PCIe lanes configuration."),
             CSRField("ptm", size=1, offset=4, reset=pcie_ptm, values=[
                 ("``0``", "PTM disabled or not present."),
