@@ -3738,6 +3738,15 @@
     "offset": 28,
     "reset": 167772160,
     "size": 32
+   },
+   {
+    "access": "ro",
+    "description": "Nominal Time Increment in ns per tick (Q8.24 format) of the time clock.",
+    "fields": [],
+    "name": "time_inc_nominal",
+    "offset": 32,
+    "reset": null,
+    "size": 32
    }
   ],
   "txrx_loopback": [
