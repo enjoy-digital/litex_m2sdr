@@ -35,6 +35,14 @@ BOARD_ID_EXTERNAL  = 0x80 # 0x80-0xff.
 RFIC_TYPE_AD9361   = 0x0
 RFIC_TYPE_EXTERNAL = 0x8  # 0x8-0xf.
 
+# CSR Locations ------------------------------------------------------------------------------------
+
+# CSR locations reserved for the blocks of the boards (SDRBoard.csr_map): 50-56 and 60-63, and all
+# the locations above 63 with csr_address_width=16. The SoC uses 0-43 and 57-59 (extra PCIe DMA
+# channels); the blocks that are not in the CSR map (main, pps_in) take the first free locations,
+# from 42 (see doc/manual/07_soc.md).
+BOARD_CSR_LOCATIONS = [*range(50, 57), *range(60, 64)]
+
 # SDR Board ---------------------------------------------------------------------------------------
 
 class SDRBoard:
@@ -71,6 +79,9 @@ class SDRBoard:
     # follows), 16 gives 128 locations on the boards that need more blocks (no SATA there). The
     # addresses of the blocks (location * 0x800) do not depend on it.
     csr_address_width = 15
+
+    # CSR locations of the board blocks ({name: location}, locations from BOARD_CSR_LOCATIONS).
+    csr_map           = {}
 
     # RFIC.
     rfic_type   = RFIC_TYPE_AD9361
@@ -117,6 +128,21 @@ class SDRBoard:
         if with_pcie and pcie_lanes not in self.pcie_lanes:
             raise ValueError(f"The {self.name} board supports PCIe x{'/x'.join(map(str, self.pcie_lanes))}: "
                 f"use --pcie-lanes={self.pcie_lanes[0]}.")
+
+    def check_csr_map(self, soc_csr_map):
+        """Return the board CSR locations, checked against the SoC ones and the reserved locations."""
+        for name, location in self.csr_map.items():
+            if (location not in BOARD_CSR_LOCATIONS) and (location < 64):
+                raise ValueError(f"CSR location {location} of {name} is not a board location "
+                    f"(50-56, 60-63, or above 63).")
+            if location >= 2**(self.csr_address_width - 9):
+                raise ValueError(f"CSR location {location} of {name} needs a larger csr_address_width.")
+            for soc_name, soc_location in soc_csr_map.items():
+                if (soc_location == location) and (soc_name != name):
+                    raise ValueError(f"CSR location {location} of {name} is used by {soc_name}.")
+        if len(set(self.csr_map.values())) != len(self.csr_map):
+            raise ValueError(f"The {self.name} board CSR map uses a location twice.")
+        return self.csr_map
 
     # Platform -------------------------------------------------------------------------------------
 

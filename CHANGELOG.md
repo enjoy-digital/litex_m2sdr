@@ -18,6 +18,10 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**CSR Locations**
+- Fixed CSR locations for the extra PCIe DMA channels (`pcie_dma1`-`pcie_dma3`: 57-59, `pcie_dma1` at `0x1c800`; they took the first free locations before, and shifted `pps_in`). Locations 50-56 and 60-63 reserved for the board blocks (`SDRBoard.csr_map`, checked by BaseSoC).
+- `scripts/gen_csr_superset.py` generates the committed `csr.h` as a superset of reference builds and of the previous header (`test/test_csr_superset.py`); the header gains the registers/fields of the current LiteX cores (`pcie_phy` link names, flash SPI error, Ethernet PCS status, I2C bus error, `ad9361` TXNRX auto).
+
 **Board Register**
 - Added `capability.board` (read-only, appended): board ID (`0x00`: LiteX-M2SDR, `0x80`-`0xff`: boards outside this repository), board revision, RFIC type (`0x0`: AD9361, `0x8`-`0xf`: RFICs supported outside this repository), RFIC count, FPGA index and sample resolution, from the board descriptor. `capability.board_info.variant` `0b11` is "other board". `m2sdr_util info` prints the board and RFIC (and the RPI5Hat variant, shown as "Reserved" before).
 

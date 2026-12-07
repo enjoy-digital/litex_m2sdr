@@ -181,6 +181,9 @@ class BaseSoC(SoCMini):
         "pcie_phy"         : 10,
         "pcie_msi"         : 11,
         "pcie_dma0"        : 12,
+        "pcie_dma1"        : 57, # Extra DMA channels (--pcie-dmas): fixed locations, after the
+        "pcie_dma2"        : 58, # board locations 50-56 (see boards/base.py).
+        "pcie_dma3"        : 59,
         "ptm_requester"    : 34,
 
         # Eth.
@@ -322,6 +325,7 @@ class BaseSoC(SoCMini):
 
         # SoCMini ----------------------------------------------------------------------------------
 
+        self.csr_map = {**self.csr_map, **board.check_csr_map(self.csr_map)} # Board CSR locations.
         SoCMini.__init__(self, platform, sys_clk_freq,
             ident             = f"{board.ident()} / built on",
             ident_version     = True,

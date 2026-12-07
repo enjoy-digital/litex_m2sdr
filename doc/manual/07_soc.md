@@ -185,7 +185,7 @@ the quickest way to check which bitstream a board runs.
 Most blocks with registers have a fixed location on the CSR bus. The locations are declared in
 one dictionary at the top of `BaseSoC` (`SoCCore.csr_map`), and a location is a slot of `0x800`
 bytes: the block at location 13 starts at `0x6800`. The dictionary fills
-the locations 0 to 41.
+the locations 0 to 41, 43 and 57 to 59.
 
 | Location | Block              | Location | Block               |
 |--------------------|-----------------------------------------------|--------------------|--------------------------------------------------------------|
@@ -210,6 +210,15 @@ the locations 0 to 41.
 | 18       | `sata_phy`         | 39       | `ptp_identity`      |
 | 19       | `sata_core`        | 40       | `clk10_discipline`  |
 | 20       | `si5351`           | 41       | `ptp_clk10_discipline` |
+|          |                    | 43       | `eth_tx_status`     |
+|          |                    | 57-59    | `pcie_dma1` to `pcie_dma3` |
+
+The extra DMA channels (`--pcie-dmas`) have fixed locations: `pcie_dma1` starts at `0x1c800` in
+every build that has it.
+
+The locations 50 to 56 and 60 to 63 are reserved for the blocks of the boards: a board declares
+them in its `csr_map` (`litex_m2sdr/boards/base.py`), and BaseSoC rejects a location outside this
+range or already used. With `csr_address_width=16`, the locations above 63 are board locations too.
 
 The map is a superset. A block of the table keeps its location whether the option that enables it
 is set or not, so it starts at the same address in every bitstream that contains it. The software
@@ -217,16 +226,14 @@ reads the [capability registers](#soc-capability) to learn which optional blocks
 
 ### Locations that move {#soc-csr-moving}
 
-Three kinds of blocks are not in the dictionary. LiteX gives them the first free locations,
-which start at location 42, `0x15000`, after the dictionary. Their order is fixed, `main`, then
-the extra DMA channels, then `pps_in`, so the address of a block depends on the ones before it.
+Two blocks are not in the dictionary. LiteX gives them the first free locations, which start
+at location 42, `0x15000`. Their order is fixed, `main` then `pps_in`, so the address of `pps_in`
+depends on `main`.
 
-| Build                                  | `main`     | `pcie_dma1` | `pps_in`  |
-|---------------------------------------------------|----------------------|----------------------|----------------------|
-| PCIe, Ethernet or USB3, one DMA channel | Absent     | Absent      | `0x15000` |
-| `--pcie-dmas 2`                        | Absent     | `0x15000`   | `0x15800` |
-| With SATA                              | `0x15000`  | Absent      | `0x15800` |
-| PCIe, SATA and `--pcie-dmas 2`         | `0x15000`  | `0x15800`   | `0x16000` |
+| Build                                  | `main`     | `pps_in`  |
+|---------------------------------------------------|----------------------|----------------------|
+| Without SATA                           | Absent     | `0x15000` |
+| With SATA                              | `0x15000`  | `0x15800` |
 
 These addresses were read on elaborations of the script with PCIe, Ethernet, USB3, SATA and two
 DMA channels. In a White Rabbit build the `pps_in` registers are absent.
@@ -253,6 +260,17 @@ so the registers that follow it are shifted by `0x20` in the `--with-rfic-oversa
 The software is built against the header `litex_m2sdr/software/kernel/csr.h`. The repository
 holds a copy of it, meant as a superset of the builds, and the target script rewrites it at each
 run. A test keeps the copy and the gateware in agreement (`test/test_csr_map.py`).
+
+`scripts/gen_csr_superset.py` generates the committed copy: it elaborates reference builds
+(`m2` PCIe x1, x4 and PTM, `baseboard` Ethernet with and without PTP), merges their registers
+with the ones of the committed header, so that the registers of the builds it does not elaborate
+are kept, and fails when a name has two values. Run it with `--write` after a register change,
+instead of committing the header of one build; without `--write` it only checks the header
+(`test/test_csr_superset.py`).
+
+```sh
+./scripts/gen_csr_superset.py --write
+```
 
 The test elaborates two builds, the `m2` variant with PCIe on four lanes and the `baseboard`
 variant with Ethernet. Every register that both the build and the header define must have the
