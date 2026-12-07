@@ -342,7 +342,8 @@ of streaming in the final enclosure, above all in a closed case.
 | File | Content |
 |----------------------------------------------|----------------------------------------------|
 | `litex_m2sdr_platform.py` | Pins, I/O standards, M.2 connector, bitstream options |
-| `litex_m2sdr.py` | Clock generation (`CRG`), use of each resource |
+| `litex_m2sdr.py` | Use of each resource |
+| `litex_m2sdr/boards/m2sdr.py` | Clock generation (`CRG`), SI5351, time clock, PPS input, SPI Flash, PCIe lane placement |
 | `litex_m2sdr/gateware/si5351.py` | Clock generator control and default configuration |
 | `litex_m2sdr/gateware/led.py` | Status LED |
 | `litex_m2sdr/gateware/pps.py` | PPS input and generator |
