@@ -18,6 +18,9 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**Board Abstraction**
+- Added `litex_m2sdr/boards/`: what differs between boards (platform, CRG, clock chips, time clock, PPS input, SPI Flash, PCIe pads and lane placement, board IOs and timing constraints, measured clocks) is an `SDRBoard` descriptor whose hooks `BaseSoC` calls; `BaseSoC(board=...)` defaults to the LiteX-M2SDR board (`M2SDRBoard`, in its `--variant`). New `--board` option (`m2sdr`, default). The generated gateware of the LiteX-M2SDR builds is unchanged (same Verilog and constraints, constraint order aside).
+
 **Board Time**
 - Added `time_gen.time_inc_nominal` (read-only, appended): the nominal Q8.24 increment of the time clock of the gateware. The kernel PTP clock (`adjfine`), libm2sdr RF init and SoapySDR take the nominal increment from it instead of assuming the 100 MHz time clock of the M2SDR (10 ns); a gateware with a time clock at another frequency keeps a correct time after the RF init. Older bitstreams without the register keep the 10 ns default. New `m2sdr_get_time_inc_nominal()` and `m2sdr_time_inc_for_refclk_nominal()`; `m2sdr_time_inc_for_refclk()` is unchanged.
 

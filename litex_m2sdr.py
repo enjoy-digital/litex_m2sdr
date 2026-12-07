@@ -31,8 +31,6 @@ from litex.soc.cores.clock     import *
 from litex.soc.cores.icap      import ICAP
 from litex.soc.cores.xadc      import S7SystemMonitor
 from litex.soc.cores.dna       import S7DNA
-from litex.soc.cores.gpio      import GPIOOut
-from litex.soc.cores.spi_flash import S7SPIFlash
 
 from litex.build.generic_platform import IOStandard
 
@@ -49,17 +47,20 @@ from litesata.frontend.arbitration import LiteSATACrossbar
 from litesata.frontend.identify    import LiteSATAIdentify, LiteSATAIdentifyCSR
 from litescope import LiteScopeAnalyzer
 
-from litex_m2sdr import Platform, _io_baseboard, M2_PCIE_GT_LOCS
+from litex_m2sdr import _io_baseboard
+from litex_m2sdr.boards                    import BOARD_NAMES, get_board
+from litex_m2sdr.boards.m2sdr              import M2SDRBoard
+from litex_m2sdr.gateware.constraints      import add_guarded_async_clock_groups as _add_guarded_async_clock_groups
+from litex_m2sdr.gateware.constraints      import add_guarded_false_path         as _add_guarded_false_path
 
 from litex_m2sdr.gateware.capability       import Capability
-from litex_m2sdr.gateware.clock_discipline import MMCMPhaseDiscipline, PTPClock10Discipline
-from litex_m2sdr.gateware.si5351           import SI5351
+from litex_m2sdr.gateware.clock_discipline import PTPClock10Discipline
 from litex_m2sdr.gateware.ad9361.core import AD9361RFIC
 from litex_m2sdr.gateware.qpll        import SharedQPLL
-from litex_m2sdr.gateware.time        import TimeGenerator, TimeNsToPS
+from litex_m2sdr.gateware.time        import TimeNsToPS
 from litex_m2sdr.gateware.ptp_discipline import PTPTimeDiscipline, TimeDisciplineCDC
 from litex_m2sdr.gateware.ptp_identity   import PTPIdentityTracker
-from litex_m2sdr.gateware.pps         import PPSGenerator, PPSInput
+from litex_m2sdr.gateware.pps         import PPSGenerator
 from litex_m2sdr.gateware.pcie        import (
     PCIeLinkResetWorkaround,
     LitePCIeWishboneBurstReadSlave,
@@ -159,124 +160,6 @@ def get_eth_phy_kwargs(eth_phy):
         }
     return {}
 
-# CRG ----------------------------------------------------------------------------------------------
-
-class CRG(LiteXModule):
-    def __init__(self, platform, sys_clk_freq, with_eth=False, eth_refclk_freq=125e6,
-        eth_refclk_direct=False, with_sata=False, with_white_rabbit=False, with_idelayctrl=False,
-        with_usb3=False):
-        self.rst              = Signal()
-        self.cd_sys           = ClockDomain()
-        self.cd_clk10         = ClockDomain()
-
-        self.cd_clk100        = ClockDomain(reset_less=True)
-        self.cd_clk200        = ClockDomain()
-        self.cd_idelay        = ClockDomain()
-
-        self.cd_refclk_pcie   = ClockDomain()
-        self.cd_refclk_eth    = ClockDomain()
-        self.cd_refclk_sata   = ClockDomain()
-        self.cd_oob           = ClockDomain()
-
-        self.cd_clk_125m_gtp  = ClockDomain()
-        self.cd_clk_62m5_dmtd = ClockDomain()
-        self.cd_clk10m_in     = ClockDomain()
-        self.cd_clk62m5_in    = ClockDomain()
-
-        # # #
-
-
-        # Clk / Rst.
-        # ----------
-        clk100 = platform.request("clk100")
-
-        # PLL.
-        # ----
-        self.pll = pll = S7PLL(speedgrade=-3)
-        self.comb += self.pll.reset.eq(self.rst)
-        pll.register_clkin(clk100, 100e6)
-        pll.create_clkout(self.cd_sys,    sys_clk_freq)
-        if not with_white_rabbit:
-            # Keep clk10 on a dedicated MMCM so the SI5351C FPGA CLKIN path can be phase-steered later.
-            self.clk10_mmcm = clk10_mmcm = S7MMCM(speedgrade=-3, fractional=False)
-            self.comb += clk10_mmcm.reset.eq(self.rst)
-            clk10_mmcm.register_clkin(clk100, 100e6)
-            clk10_mmcm.expose_dps("clk200", with_csr=False)
-            clk10_mmcm.create_clkout(self.cd_clk10, 10e6, margin=0)
-            clk10_mmcm.params.update(p_CLKOUT0_USE_FINE_PS="TRUE")
-        pll.create_clkout(self.cd_idelay, 200e6)
-        self.comb += [
-            self.cd_clk200.clk.eq(self.cd_idelay.clk),
-            self.cd_clk200.rst.eq(self.cd_idelay.rst),
-            self.cd_clk100.clk.eq(pll.clkin),
-        ]
-        # IDelayCtrl: only when IDELAY/ODELAY primitives are used (the oversampling PHY's per-lane
-        # RX deskew IDELAYE2s, which need it calibrated by the 200 MHz reference; without it Vivado's
-        # DRC PLIDC-10 stops placement). An unused IDELAYCTRL can remain unplaced in Vivado, so other
-        # targets keep only its 200 MHz clock, which also supplies the MMCM phase-shift interfaces.
-        if with_idelayctrl:
-            self.idelayctrl = S7IDELAYCTRL(self.cd_idelay)
-
-        # Ethernet PLL.
-        # -------------
-        # WR's tunable MMCM owns refclk_eth when enabled.
-        if eth_refclk_direct and not with_white_rabbit:
-            if sys_clk_freq != eth_refclk_freq:
-                raise ValueError("A direct Ethernet reference requires sys_clk_freq == eth_refclk_freq.")
-            self.comb += [
-                self.cd_refclk_eth.clk.eq(self.cd_sys.clk),
-                self.cd_refclk_eth.rst.eq(self.cd_sys.rst),
-            ]
-        elif (with_eth or with_sata) and not with_white_rabbit:
-            self.eth_pll = eth_pll = S7PLL()
-            eth_pll.register_clkin(self.cd_sys.clk, sys_clk_freq)
-            eth_pll.create_clkout(self.cd_refclk_eth, eth_refclk_freq, margin=0)
-
-        # USB3 Clocks.
-        # ------------
-        # OOB clock (LFPS detection) at sys_clk_freq/8. The QPLL GTGREFCLK reference is the 125MHz
-        # sys clock: the 100MHz oscillator through a BUFG gave USB3 link errors/Recoveries as soon
-        # as the AD9361 ran at 30.72MSPS (clean with the sys clock).
-        # With a slower sys clock (FPGA toolchains that do not reach 125MHz on the Core), the USB3
-        # PIPE/SerDes and the QPLL reference are on a 125MHz usb3 clock of the same PLL.
-        if with_usb3:
-            usb3_clk_freq = 125e6
-            if sys_clk_freq != usb3_clk_freq:
-                self.cd_usb3 = ClockDomain()
-                pll.create_clkout(self.cd_usb3, usb3_clk_freq, margin=0)
-            pll.create_clkout(self.cd_oob, usb3_clk_freq/8, margin=0)
-
-        # SATA PLL.
-        # ---------
-        if with_sata or with_eth:
-            self.sata_pll = sata_pll = S7PLL()
-            sata_pll.register_clkin(self.cd_sys.clk, sys_clk_freq)
-            sata_pll.create_clkout(self.cd_refclk_sata, 150e6, margin=0)
-
-        # White Rabbit MMCMs.
-        # -------------------
-        if with_white_rabbit:
-            # RefClk MMCM (125MHz).
-            # Fine phase shifting requires integer feedback/output division (UG472).
-            self.refclk_mmcm = S7MMCM(speedgrade=-3, fractional=False)
-            self.comb += self.refclk_mmcm.reset.eq(self.rst)
-            self.refclk_mmcm.register_clkin(ClockSignal("clk100"), 100e6)
-            self.refclk_mmcm.expose_dps("clk200", with_csr=False)
-
-            self.refclk_mmcm.create_clkout(self.cd_clk_125m_gtp,  125e6, margin=0)
-            self.refclk_mmcm.params.update(p_CLKOUT0_USE_FINE_PS="TRUE")
-
-            self.refclk_mmcm.create_clkout(self.cd_refclk_eth,  125e6, margin=0)
-            self.refclk_mmcm.params.update(p_CLKOUT1_USE_FINE_PS="TRUE")
-
-            # DMTD MMCM (62.5MHz).
-            self.dmtd_mmcm = S7MMCM(speedgrade=-3, fractional=False)
-            self.comb += self.dmtd_mmcm.reset.eq(self.rst)
-            self.dmtd_mmcm.register_clkin(ClockSignal("clk100"), 100e6)
-            self.dmtd_mmcm.create_clkout(self.cd_clk_62m5_dmtd, 62.5e6, margin=0)
-            self.dmtd_mmcm.expose_dps("clk200", with_csr=False)
-            self.dmtd_mmcm.params.update(p_CLKOUT0_USE_FINE_PS="TRUE")
-
 # BaseSoC ------------------------------------------------------------------------------------------
 
 class BaseSoC(SoCMini):
@@ -363,7 +246,24 @@ class BaseSoC(SoCMini):
         with_rfic_oversampling = False,
         toolchain              = "vivado",
         pcie_ip_sources        = None,
+        board                  = None,
     ):
+        # Board: the LiteX-M2SDR (in its variant) by default.
+        if board is None:
+            board = M2SDRBoard(variant=variant)
+        variant    = board.variant
+        self.board = board
+        board.check(
+            with_pcie         = with_pcie,
+            with_pcie_ptm     = with_pcie_ptm,
+            pcie_lanes        = pcie_lanes,
+            with_eth          = with_eth,
+            with_sata         = with_sata,
+            with_usb3         = with_usb3,
+            with_white_rabbit = with_white_rabbit,
+            with_gpio         = with_gpio,
+        )
+
         if pps_input in ("tp1", "tp2") and with_gpio:
             raise ValueError("PPS input on TP1/TP2 cannot be used with --with-gpio.")
 
@@ -381,14 +281,12 @@ class BaseSoC(SoCMini):
 
         # Platform ---------------------------------------------------------------------------------
 
-        platform = Platform(build_multiboot=True, toolchain=toolchain)
+        platform = board.create_platform(toolchain=toolchain)
         platform.rfic_clk_freq = get_rfic_clk_freq(
             with_eth               = with_eth,
             eth_phy                = eth_phy,
             with_rfic_oversampling = with_rfic_oversampling,
         )
-        if variant in ["baseboard", "rpi5hat"]:
-            platform.add_extension(_io_baseboard)
         if (with_eth or with_sata) and (variant != "baseboard"):
             msg = "Ethernet and SATA are only supported when mounted in the LiteX Acorn Baseboard Mini! "
             msg += "Available here: https://enjoy-digital-shop.myshopify.com/products/litex-acorn-baseboard-mini"
@@ -429,7 +327,7 @@ class BaseSoC(SoCMini):
         # SoCMini ----------------------------------------------------------------------------------
 
         SoCMini.__init__(self, platform, sys_clk_freq,
-            ident             = f"LiteX-M2SDR SoC / {variant} variant / built on",
+            ident             = f"{board.ident()} / built on",
             ident_version     = True,
             csr_address_width = 15,
         )
@@ -446,7 +344,7 @@ class BaseSoC(SoCMini):
         }[eth_phy] if with_eth else 125e6
 
         # General.
-        self.crg = CRG(platform, sys_clk_freq,
+        self.crg = board.create_crg(self, sys_clk_freq,
             with_eth          = with_eth,
             eth_refclk_freq   = eth_refclk_freq,
             eth_refclk_direct = with_eth and (eth_phy == "2500basex"),
@@ -534,47 +432,20 @@ class BaseSoC(SoCMini):
             usb3_sfp       = usb3_sfp,
         )
 
-        # SI5351 Clock Generator -------------------------------------------------------------------
+        # Board Clocking (Clock chips, disciplines) ------------------------------------------------
 
-        # SI5351 Control.
-        si5351_pads   = platform.request("si5351")
-        si5351_i2c_base = self.get_csr_address("si5351")
-        self.si5351 = SI5351(pads=si5351_pads, i2c_base=si5351_i2c_base)
-        self.bus.add_master(name="si5351", master=self.si5351.sequencer.bus)
-
-        # SI5351 ClkIn Ext/uFL.
-        self.comb += self.si5351.clkin_ufl.eq(platform.request("sync_clk_in"))
-
-        # SI5351 ClkIn/Out.
-        si5351_clk0   = platform.request("si5351_clk0")
-        si5351_clk1   = platform.request("si5351_clk1")
-
-        # Clk10 Phase Discipline ----------------------------------------------------------------
-
-        if not with_white_rabbit:
-            self.clk10_discipline = MMCMPhaseDiscipline(sys_clk_freq=sys_clk_freq, psclk_domain="clk200")
-            self.comb += [
-                self.crg.clk10_mmcm.psen.eq(self.clk10_discipline.psen),
-                self.crg.clk10_mmcm.psincdec.eq(self.clk10_discipline.psincdec),
-                self.clk10_discipline.psdone.eq(self.crg.clk10_mmcm.psdone),
-            ]
+        self.si5351           = board.create_si5351(self)
+        self.clk10_discipline = board.create_clk10_discipline(self, sys_clk_freq, with_white_rabbit=with_white_rabbit)
+        board.connect_clocking(self)
 
         # Time Generator ---------------------------------------------------------------------------
 
-        self.time_gen = TimeGenerator(
-            clk      = si5351_clk1,
-            clk_freq = 100e6,
-            with_csr = True,
-        )
-        self.time_gen.add_cdc()
+        self.time_gen = board.create_time_generator(self, sys_clk_freq)
+        board.connect_time_generator(self)
 
         # PPS Generator ----------------------------------------------------------------------------
 
-        if pps_input == "m2":
-            pps_pad = platform.request("pps_in")
-        else:
-            pps_pad = platform.request(f"pps_in_{pps_input}")
-        self.pps_in = PPSInput(pps_pad)
+        self.pps_in = board.create_pps_input(self, pps_input)
 
         self.pps_gen = PPSGenerator(
             clk_freq = sys_clk_freq,
@@ -610,8 +481,8 @@ class BaseSoC(SoCMini):
 
         # SPI Flash --------------------------------------------------------------------------------
 
-        self.flash_cs_n = GPIOOut(platform.request("flash_cs_n"))
-        self.flash      = S7SPIFlash(platform.request("flash"), sys_clk_freq, 25e6)
+        self.flash_cs_n = board.create_flash_cs_n(self)
+        self.flash      = board.create_flash(self, sys_clk_freq)
         self.add_config("FLASH_IMAGE_SIZE", platform.image_size)
 
         # PCIe -------------------------------------------------------------------------------------
@@ -623,7 +494,7 @@ class BaseSoC(SoCMini):
             # Downstream subclasses may request extra channels to stream side-band results of
             # custom RFIC-plane processing (see add_rfic_datapath()); DMA0 keeps its role.
             assert pcie_dmas >= 1
-            self.pcie_phy = S7PCIEPHY(platform, platform.request(f"pcie_x{pcie_lanes}_{variant}"),
+            self.pcie_phy = S7PCIEPHY(platform, board.request_pcie_pads(platform, pcie_lanes),
                 data_width                = {1: 64, 2: 64, 4: 128}[pcie_lanes],
                 bar0_size                 = 0x10_0000,
                 with_ptm                  = with_pcie_ptm,
@@ -631,12 +502,7 @@ class BaseSoC(SoCMini):
                 pclk_mux_direct_from_mmcm = (pcie_lanes == 1),
             )
             self.comb += ClockSignal("refclk_pcie").eq(self.pcie_phy.pcie_refclk)
-            if variant == "baseboard":
-                self.pcie_phy.add_gt_loc_constraints([M2_PCIE_GT_LOCS[3]], by_pipe_lane=False) # PERp3.
-            if variant == "m2" and pcie_lanes > 1:
-                # The PCIe IP's default lane-1 LOC silently wins in x2 builds, putting lane 1 on
-                # M.2 lane 2 (B10/B6): the link can then only train x1.
-                self.pcie_phy.add_gt_loc_constraints(M2_PCIE_GT_LOCS[:pcie_lanes])
+            board.add_pcie_gt_constraints(self, pcie_lanes)
             self.pcie_phy.update_config({
                 "PCIe_Blk_Locn"            : "X0Y0",
                 "Base_Class_Menu"          : "Wireless_controller",
@@ -1351,42 +1217,24 @@ class BaseSoC(SoCMini):
         # Explicit root/board clock constraints are handled in Platform.do_finalize().
 
         def add_guarded_async_clock_groups(clk0, clk1):
-            clk0 = "{{" + clk0 + "}}"
-            clk1 = "{{" + clk1 + "}}"
-            platform.toolchain.pre_placement_commands += [
-                f"set _clk0 [get_clocks -quiet {clk0}]",
-                f"set _clk1 [get_clocks -quiet {clk1}]",
-                "if {{[llength $_clk0] && [llength $_clk1]}} {{",
-                "    set_clock_groups -asynchronous -group $_clk0 -group $_clk1",
-                "}}",
-            ]
+            _add_guarded_async_clock_groups(platform, clk0, clk1)
 
         def add_guarded_false_path(clk0, clk1):
-            clk0 = "{{" + clk0 + "}}"
-            clk1 = "{{" + clk1 + "}}"
-            platform.toolchain.pre_placement_commands += [
-                f"set _clk0 [get_clocks -quiet {clk0}]",
-                f"set _clk1 [get_clocks -quiet {clk1}]",
-                "if {{[llength $_clk0] && [llength $_clk1]}} {{",
-                "    set_false_path -from $_clk0 -to $_clk1",
-                "}}",
-            ]
+            _add_guarded_false_path(platform, clk0, clk1)
 
         # JTAG TCK and Async Crossing to sys.
         if with_jtagbone:
             platform.add_period_constraint(self.jtagbone.phy.cd_jtag.clk, 1e9/20e6)
             add_guarded_async_clock_groups("*crg*clkout0*", "jtag_clk")
 
-        # Async Crossings to External RF/PPS Clocks (CDC-only paths).
-        for ext_clk in ["clk100", "si5351_clk0", "si5351_clk1", "sync_clk_in", "rfic_clk", "ad9361_rfic_rx_clk_p"]:
+        # Async Crossings to External RF Clocks (CDC-only paths).
+        for ext_clk in ["rfic_clk", "ad9361_rfic_rx_clk_p"]:
             add_guarded_async_clock_groups("*crg*clkout0*", ext_clk)
 
-        # External Async Inputs (CDC/UART/reset/status paths only).
-        platform.add_platform_command(
-            "set_false_path -from [get_ports -quiet {{"
-            "ad9361_rfic_stat* pcie_x1_baseboard_rst_n pcie_x1_m2_rst_n sync_clk_in"
-            "}}]"
-        )
+        # Board IOs (RF switches, filters...) and their Clocks/IOs constraints (External clocks, async
+        # inputs, low-speed outputs, CRG internal domains).
+        board.add_io(self)
+        board.add_timing_constraints(self, with_white_rabbit=with_white_rabbit)
 
         # Low-Speed Peripheral Return Inputs (SPI MISO/status, board timing intentionally not modeled).
         platform.add_platform_command(
@@ -1395,38 +1243,9 @@ class BaseSoC(SoCMini):
             "}}]"
         )
 
-        # SI5351 10MHz clock select only feeds the external ssen_clkin DDR output, so a
-        # non-dedicated BUFG cascade route is acceptable here.
-        platform.add_platform_command(
-            "set_property CLOCK_DEDICATED_ROUTE FALSE "
-            "[get_nets -hierarchical -quiet {{*crg_s7mmcm_clkout_buf*}}]"
-        )
-        platform.add_platform_command(
-            "set_property CLOCK_DEDICATED_ROUTE FALSE "
-            "[get_nets -hierarchical -quiet {{clk10_clk}}]"
-        )
-
-        # Low-Speed Peripheral Control Outputs (registered/static outputs, no external timing budget modeled).
-        platform.add_platform_command(
-            "set_false_path -to [get_ports -quiet {{"
-            "ad9361_rfic_ctrl* ad9361_rfic_en_agc ad9361_rfic_enable ad9361_rfic_rst_n ad9361_rfic_txnrx "
-            "ad9361_spi_clk ad9361_spi_cs_n ad9361_spi_mosi "
-            "flash_cs_n flash_mosi "
-            "si5351_scl si5351_sda si5351_pwm"
-            "}}]"
-        )
-
         # ICAP / DNA utility domains (generated from sys_clk).
         self.icap.add_timing_constraints(platform, sys_clk_freq, self.crg.cd_sys.clk)
         self.dna.add_timing_constraints(platform, sys_clk_freq, self.crg.cd_sys.clk)
-
-        # Internal clk200/clk10 utility domains only cross sys through explicit
-        # CDC blocks: MMCM DPS handshakes, IDELAY helpers and the optional
-        # PTP-to-clk10 monitor. Keep those crossings out of synchronous timing.
-        if not with_white_rabbit:
-            for cdc_clk in ["*crg*clkout1*", "*crg*s7mmcm*clkout*"]:
-                add_guarded_false_path("*crg*clkout0*", cdc_clk)
-                add_guarded_false_path(cdc_clk, "*crg*clkout0*")
 
         if with_pcie:
             add_s7_pcie_timing_constraints(platform, pcie_lanes=pcie_lanes)
@@ -1464,13 +1283,14 @@ class BaseSoC(SoCMini):
 
         # Clk Measurements -------------------------------------------------------------------------
 
+        board_clks = board.measurement_clocks(self)
         self.clk_measurement = MultiClkMeasurement(clks={
             "clk0" : ClockSignal("sys"),
             "clk1" : 0 if not with_pcie else ClockSignal("pcie"),
-            "clk2" : si5351_clk0,
+            "clk2" : board_clks["clk2"],
             "clk3" : self.ad9361.rfic_meas_clk,
-            "clk4" : si5351_clk1,
-            "clk5" : ClockSignal("clk10"),
+            "clk4" : board_clks["clk4"],
+            "clk5" : board_clks["clk5"],
         })
 
         # openXC7 ----------------------------------------------------------------------------------
@@ -1956,7 +1776,8 @@ class BaseSoC(SoCMini):
 def main():
     parser = argparse.ArgumentParser(description="LiteX SoC on LiteX-M2SDR.", formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     # Build/Load/Utilities.
-    parser.add_argument("--variant",          default="m2",              help="Design variant.", choices=["m2", "baseboard", "rpi5hat"])
+    parser.add_argument("--board",            default="m2sdr",           help="Board.", choices=BOARD_NAMES)
+    parser.add_argument("--variant",          default="m2",              help="Design variant (m2sdr board).", choices=["m2", "baseboard", "rpi5hat"])
     parser.add_argument("--toolchain",        default="vivado",          help="FPGA toolchain (openxc7: experimental, build-only).", choices=["vivado", "openxc7"])
     parser.add_argument("--nextpnr-seed",     default=1, type=int,       help="nextpnr seed (--toolchain=openxc7).")
     parser.add_argument("--sys-clk-freq",     default=None, type=float,  help="System clock frequency in Hz (default: 100MHz with Ethernet, 125MHz otherwise).")
@@ -2082,9 +1903,13 @@ def main():
     if args.sys_clk_freq is None:
         args.sys_clk_freq = default_sys_clk_freq
 
+    # Board.
+    board = get_board(args.board, variant=args.variant)
+
     # Build SoC.
     soc = BaseSoC(
         # Generic.
+        board         = board,
         variant       = args.variant,
         toolchain     = args.toolchain,
         sys_clk_freq  = int(args.sys_clk_freq),
@@ -2167,7 +1992,7 @@ def main():
 
     # Builder.
     def get_build_name():
-        r = f"litex_m2sdr_{args.variant}"
+        r = board.build_name()
         if int(args.sys_clk_freq) != int(default_sys_clk_freq):
             r += f"_sysclk_{int(args.sys_clk_freq)}"
         if args.with_pcie:

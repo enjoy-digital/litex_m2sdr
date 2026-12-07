@@ -513,7 +513,10 @@ before it looks at the oversampling option, one reason why the two
 
 | File                                  | Content                                                     |
 |-------------------------------------------------------------------------------------------------|-----------------------------------------------------|
-| `litex_m2sdr.py`                      | `CRG`, `BaseSoC`, probes, `main()` with the options         |
+| `litex_m2sdr.py`                      | `BaseSoC`, probes, `main()` with the options                |
+| `litex_m2sdr/boards/base.py`          | `SDRBoard`: hooks of `BaseSoC` for what differs per board   |
+| `litex_m2sdr/boards/m2sdr.py`         | `M2SDRBoard` and its `CRG`, SI5351, time clock, PPS, Flash  |
+| `litex_m2sdr/gateware/constraints.py` | Guarded Vivado timing exceptions                            |
 | `litex_m2sdr_platform.py`             | Pins, M.2 connector, bitstream settings, programmer         |
 | `litex_m2sdr/gateware/capability.py`  | `Capability`                                                |
 | `litex_m2sdr/gateware/led.py`         | `StatusLed` and its effect helpers                          |
