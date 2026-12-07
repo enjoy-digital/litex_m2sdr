@@ -380,6 +380,7 @@ Bank `time_gen`.
 | `write_time` | `0x000c` | 64 | rw | Write Time (ns) (SW Time -\> FPGA). Reset `0x0`. |
 | `time_adjustment` | `0x0014` | 64 | rw | Time Adjustment Value (ns) (SW -\> FPGA). Reset `0x0`. |
 | `time_inc` | `0x001c` | 32 | rw | Time Increment in ns per tick (Q8.24 format). Reset `0xa000000`. |
+| `time_inc_` `nominal` | `0x0020` | 32 | ro | Nominal Time Increment in ns per tick (Q8.24 format) of the time clock. |
 
 Fields of `control`:
 
