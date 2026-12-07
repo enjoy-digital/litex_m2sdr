@@ -266,7 +266,8 @@ run. A test keeps the copy and the gateware in agreement (`test/test_csr_map.py`
 with the ones of the committed header, so that the registers of the builds it does not elaborate
 are kept, and fails when a name has two values. Run it with `--write` after a register change,
 instead of committing the header of one build; without `--write` it only checks the header
-(`test/test_csr_superset.py`).
+(`test/test_csr_superset.py`). When a build has rewritten the working copy, the script and the
+test read the committed header from git.
 
 ```sh
 ./scripts/gen_csr_superset.py --write
