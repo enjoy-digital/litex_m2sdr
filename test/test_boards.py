@@ -72,6 +72,21 @@ def test_soc_defaults_to_the_m2sdr_board():
     assert soc.capability._board.fields.board_id.reset.value   == BOARD_ID_M2SDR
     assert soc.capability._board.fields.rfic_count.reset.value == 1
 
+def test_board_without_shared_qpll(tmp_path):
+    """A board can have no shared QPLL (create_qpll() returns None): the PCIe PHY keeps its own."""
+    from litex.soc.integration.builder import Builder
+    from litex_m2sdr.boards.m2sdr      import M2SDRBoard
+
+    class NoQPLLBoard(M2SDRBoard):
+        def create_qpll(self, platform, **kwargs):
+            return None
+
+    soc = load_soc_module().BaseSoC(board=NoQPLLBoard(), with_pcie=True)
+    Builder(soc, output_dir=str(tmp_path / "build"), compile_software=False).build(run=False)
+    assert soc.qpll is None
+    verilog = next((tmp_path / "build" / "gateware").glob("*.v")).read_text()
+    assert "GTPE2_COMMON" not in verilog
+
 # FPGA Family / PCIe Generation --------------------------------------------------------------------
 
 def test_board_rejects_pcie_gen3_on_7series():
