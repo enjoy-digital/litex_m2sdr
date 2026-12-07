@@ -406,9 +406,13 @@ with the library headers), registered before `m2sdr_open()` with
 `m2sdr_rfic_stream()`: on a board with several datapath chains, `/dev/m2sdrN` is the chain of DMA
 channel N, RFIC N / streams per RFIC and stream N % streams per RFIC (`capability_chains`).
 
+The board IDs `0x80` to `0xff` get their names with `m2sdr_board_register_name(id, name)`, also
+before `m2sdr_open()`: `m2sdr_board_name()` gives them, `m2sdr_util info` prints them and the
+SoapySDR hardware key starts with them. A board ID without a name shows as its value.
+
 `m2sdr_get_rfic_info()` describes the RFIC of the device: type and name, channels, sample bits,
 frequency, rate, bandwidth and gain ranges, discrete sample rates (profiles, when the RFIC has
-them), RX AGC, board ID and revision, RFIC index and stream. The SoapySDR driver builds its
+them), RX AGC, board ID, name and revision, RFIC index and stream. The SoapySDR driver builds its
 ranges from it on a backend RFIC ([SoapySDR](#fw-soapy)).
 
 ### Examples {#sw-lib-examples}

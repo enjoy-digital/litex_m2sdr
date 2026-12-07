@@ -63,6 +63,11 @@ struct m2sdr_rfic_ops {
  * M2SDR_ERR_INVAL for the other types (the AD9361 is the code of m2sdr_rf.c). */
 int m2sdr_rfic_register(unsigned rfic_type, const struct m2sdr_rfic_ops *ops);
 
+/* Register the name of a board ID (0x80 to 0xff), NULL to remove it: m2sdr_board_name(),
+ * m2sdr_get_rfic_info() (board_name), m2sdr_util info and the SoapySDR hardware key. Returns
+ * M2SDR_ERR_INVAL for the other IDs (0x00 is the LiteX-M2SDR). */
+int m2sdr_board_register_name(unsigned board_id, const char *name);
+
 /* Device accessors for the backends. */
 unsigned m2sdr_rfic_index(struct m2sdr_dev *dev);  /* RFIC of the device.                    */
 unsigned m2sdr_rfic_stream(struct m2sdr_dev *dev); /* Stream of the device on its RFIC.       */

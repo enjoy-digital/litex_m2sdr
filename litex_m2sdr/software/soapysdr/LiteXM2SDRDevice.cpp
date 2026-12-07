@@ -1422,8 +1422,15 @@ std::string SoapyLiteXM2SDR::getDriverKey(void) const {
 std::string SoapyLiteXM2SDR::getHardwareKey(void) const {
     std::string key = "LiteX-M2SDR";
 
+    /* Boards outside this repository: registered name (m2sdr_board_register_name()), else ID. */
+    if (_rfic.board_id != 0x00) {
+        const char *name = m2sdr_board_name(_rfic.board_id);
+        char id[8];
+        snprintf(id, sizeof(id), "0x%02x", _rfic.board_id);
+        key = name ? std::string(name) : key + "-board-" + id;
+    }
 #ifdef CSR_CAPABILITY_BOARD_INFO_ADDR
-    {
+    else {
         struct m2sdr_capabilities caps;
         uint32_t board_info = 0;
         if (m2sdr_get_capabilities(_dev, &caps) == 0)

@@ -57,8 +57,11 @@ static const struct m2sdr_rfic_ops example_rfic_ops = {
     .get_data_loopback = example_get_data_loopback,
 };
 
-/* Called by the application before m2sdr_open(). */
+/* Called by the application before m2sdr_open(): backend of the RFIC type, name of the board ID. */
 int example_rfic_register(void)
 {
-    return m2sdr_rfic_register(M2SDR_RFIC_EXTERNAL, &example_rfic_ops);
+    int rc = m2sdr_rfic_register(M2SDR_RFIC_EXTERNAL, &example_rfic_ops);
+    if (rc != M2SDR_ERR_OK)
+        return rc;
+    return m2sdr_board_register_name(0x80, "Example");
 }
