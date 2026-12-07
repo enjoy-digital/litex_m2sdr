@@ -20,6 +20,7 @@ chapters:
   - 15_building_gateware.md
   - 16_workflows.md
   - 17_debugging.md
+  - 18_adding_a_board.md
   - Z_appendix.md
   - A_registers.md
   - B_build_options.md

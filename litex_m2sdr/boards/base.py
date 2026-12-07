@@ -6,7 +6,7 @@
 
 """SDR board descriptor: what differs between the boards running the LiteX-M2SDR gateware.
 
-BaseSoC (litex_m2sdr.py) builds the parts that are common to all the boards (time/PPS, host
+BaseSoC (litex_m2sdr/soc.py) builds the parts that are common to all the boards (time/PPS, host
 links, capability, TX/RX datapath, LEDs, probes...) and calls the hooks of its board for the
 rest: platform, clocking (CRG, clock chips), time clock, PPS input, SPI Flash, PCIe pads and
 transceiver locations, board IOs, board timing constraints, measured clocks.
@@ -71,7 +71,7 @@ class SDRBoard:
     pcie_gens   = [2, 1]           # Supported PCIe generations (first: default).
 
     # FPGA family ("s7": 7-Series, "usp": UltraScale+) and default system clock (None: from the
-    # host links, see litex_m2sdr.py).
+    # host links, see litex_m2sdr/soc.py).
     fpga_family  = "s7"
     sys_clk_freq = None
 
