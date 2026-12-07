@@ -520,6 +520,9 @@ class BaseSoC(SoCMini):
             # Timed TX (the TXRXHeader timed-TX gate is unconditional in this gateware).
             timed_tx        = True,
 
+            # Flash.
+            flash_image_size = platform.image_size,
+
             # RFIC.
             rfic_oversampling = with_rfic_oversampling,
 

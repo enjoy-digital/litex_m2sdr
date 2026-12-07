@@ -1722,6 +1722,20 @@ static void flash_program(uint32_t base, const uint8_t *buf1, int size1)
     m2sdr_close_dev(conn);
 }
 
+/* Size of a bitstream image in the SPI Flash (offset of the operational image): from the
+ * gateware when it reports it (it differs between boards), else from soc.h. */
+static uint32_t flash_image_size(void)
+{
+#ifdef CSR_CAPABILITY_FLASH_IMAGE_SIZE_ADDR
+    struct m2sdr_dev *conn = m2sdr_open_dev();
+    uint32_t size = m2sdr_read32(conn, CSR_CAPABILITY_FLASH_IMAGE_SIZE_ADDR);
+    m2sdr_close_dev(conn);
+    if (size != 0 && size != 0xffffffffu)
+        return size;
+#endif
+    return CONFIG_FLASH_IMAGE_SIZE;
+}
+
 static void flash_write(const char *filename, uint32_t offset)
 {
     uint8_t *data;
@@ -4983,7 +4997,7 @@ int main(int argc, char **argv)
 #ifdef FLASH_WRITE
     else if (cmd_is(cmd, "flash_write", "flash-write")) {
         const char *filename;
-        uint32_t offset = CONFIG_FLASH_IMAGE_SIZE;  /* Operational */
+        uint32_t offset = flash_image_size();  /* Operational */
         if (!have_args(optind, argc, 1))
             goto show_help;
         filename = argv[optind++];
@@ -5001,7 +5015,7 @@ int main(int argc, char **argv)
     else if (cmd_is(cmd, "flash_read", "flash-read")) {
         const char *filename;
         uint32_t size = 0;
-        uint32_t offset = CONFIG_FLASH_IMAGE_SIZE; /* Operational */
+        uint32_t offset = flash_image_size(); /* Operational */
         if (!have_args(optind, argc, 2))
             goto show_help;
         filename = argv[optind++];

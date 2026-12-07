@@ -60,3 +60,31 @@ def test_capability_encodes_5000baser_speed():
     )
 
     assert dut._eth_config.fields.speed.reset.value == 2
+
+
+def test_capability_reports_the_flash_image_size():
+    """The host reads the offset of the operational image from the gateware (0: unknown)."""
+    kwargs = dict(
+        api_version_str="1.2",
+        pcie_enabled=True,
+        pcie_speed="gen2",
+        pcie_lanes=1,
+        pcie_ptm=False,
+        eth_enabled=False,
+        eth_speed="1000basex",
+        eth_ptp=False,
+        eth_ptp_rfic_clock=False,
+        sata_enabled=False,
+        sata_gen="gen1",
+        sata_mode="read-only",
+        gpio_enabled=False,
+        wr_enabled=False,
+        timed_tx=True,
+        variant="m2",
+        jtagbone=True,
+        eth_sfp=0,
+        wr_sfp=1,
+    )
+    assert Capability(**kwargs)._flash_image_size.status.reset.value == 0
+    dut = Capability(**kwargs, flash_image_size=0x00800000)
+    assert dut._flash_image_size.status.reset.value == 0x00800000
