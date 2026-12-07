@@ -1405,9 +1405,32 @@ static void info(void)
 
     {
         int variant = (caps.board_info >> CSR_CAPABILITY_BOARD_INFO_VARIANT_OFFSET) & ((1 << CSR_CAPABILITY_BOARD_INFO_VARIANT_SIZE) - 1);
-        const char *variant_str[] = {"M.2", "Baseboard", "Reserved", "Reserved"};
+        const char *variant_str[] = {"M.2", "Baseboard", "RPI5Hat", "Other"};
         const char *variant_name  = (variant < 4) ? variant_str[variant] : "Unknown";
         printf("Board:\n");
+#ifdef CSR_CAPABILITY_BOARD_ADDR
+        /* Board register (reads 0 on gateware without it). */
+        uint32_t board = m2sdr_read32(conn, CSR_CAPABILITY_BOARD_ADDR);
+        if (board != 0 && board != 0xffffffffu) {
+#define BOARD_FIELD(_f) ((board >> CSR_CAPABILITY_BOARD_##_f##_OFFSET) & ((1u << CSR_CAPABILITY_BOARD_##_f##_SIZE) - 1))
+            unsigned board_id  = BOARD_FIELD(BOARD_ID);
+            unsigned rfic_type = BOARD_FIELD(RFIC_TYPE);
+            if (board_id == 0x00)
+                printf("  Board          : LiteX-M2SDR (revision %u)\n", BOARD_FIELD(REVISION));
+            else
+                printf("  Board          : 0x%02x%s (revision %u)\n", board_id,
+                    (board_id >= 0x80) ? ", outside this repository" : "", BOARD_FIELD(REVISION));
+            if (rfic_type == 0x0)
+                printf("  RFIC           : %u x AD9361, %u-bit samples\n",
+                    BOARD_FIELD(RFIC_COUNT), BOARD_FIELD(SAMPLE_BITS));
+            else
+                printf("  RFIC           : %u x type 0x%x%s, %u-bit samples\n", BOARD_FIELD(RFIC_COUNT),
+                    rfic_type, (rfic_type >= 0x8) ? " (outside this repository)" : "", BOARD_FIELD(SAMPLE_BITS));
+            if (BOARD_FIELD(FPGA_INDEX) != 0)
+                printf("  FPGA Index     : %u\n", BOARD_FIELD(FPGA_INDEX));
+#undef BOARD_FIELD
+        }
+#endif
         printf("  Variant        : %s\n", variant_name);
     }
 

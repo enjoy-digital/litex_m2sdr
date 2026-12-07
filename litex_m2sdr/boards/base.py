@@ -25,7 +25,17 @@ from litepcie.phy.s7pciephy import S7PCIEPHY
 from litex_m2sdr.gateware.time import TimeGenerator
 from litex_m2sdr.gateware.pcie import add_s7_pcie_timing_constraints
 
-# Board --------------------------------------------------------------------------------------------
+# Capability IDs -----------------------------------------------------------------------------------
+
+# Board IDs and RFIC types of the capability board register. The boards and RFICs supported outside
+# this repository use the external ranges.
+BOARD_ID_M2SDR     = 0x00
+BOARD_ID_EXTERNAL  = 0x80 # 0x80-0xff.
+
+RFIC_TYPE_AD9361   = 0x0
+RFIC_TYPE_EXTERNAL = 0x8  # 0x8-0xf.
+
+# SDR Board ---------------------------------------------------------------------------------------
 
 class SDRBoard:
     """SDR board descriptor.
@@ -40,8 +50,11 @@ class SDRBoard:
     The SoC is passed as ``soc``, never as ``self``.
     """
     # Identity.
-    name        = None             # Name on the command line (--board).
-    variant     = "m2"             # Capability variant (carrier of the LiteX-M2SDR).
+    name        = None              # Name on the command line (--board).
+    variant     = "other"           # Capability variant (carrier of the LiteX-M2SDR, "other" elsewhere).
+    board_id    = BOARD_ID_EXTERNAL # Capability board ID (BOARD_ID_xxx).
+    revision_id = 0                 # Capability board revision (board specific).
+    fpga_index  = 0                 # FPGA index on multi-FPGA boards (0: main FPGA).
 
     # Features: host links and options the board supports, checked by BaseSoC.
     # (pcie, pcie_ptm, eth, sata, usb3, wr, gpio, pps_input).
@@ -58,6 +71,11 @@ class SDRBoard:
     # follows), 16 gives 128 locations on the boards that need more blocks (no SATA there). The
     # addresses of the blocks (location * 0x800) do not depend on it.
     csr_address_width = 15
+
+    # RFIC.
+    rfic_type   = RFIC_TYPE_AD9361
+    rfic_count  = 1
+    sample_bits = 12               # Significant bits of the SC16 samples.
 
     def __del__(self):
         # Migen's tracer skips the objects with a __del__ method when it names signals from the

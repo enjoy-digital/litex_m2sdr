@@ -115,3 +115,44 @@ def test_capability_encodes_pcie_gen3_gen4_and_x8():
         dut = Capability(**kwargs, pcie_speed=speed, pcie_lanes=lanes)
         assert dut._pcie_config.fields.speed.reset.value == speed_value
         assert dut._pcie_config.fields.lanes.reset.value == lanes_value
+
+
+def test_capability_reports_the_board():
+    """Board register: LiteX-M2SDR defaults, and a board outside this repository."""
+    kwargs = dict(
+        api_version_str="1.2",
+        pcie_enabled=True,
+        pcie_speed="gen2",
+        pcie_lanes=1,
+        pcie_ptm=False,
+        eth_enabled=False,
+        eth_speed="1000basex",
+        eth_ptp=False,
+        eth_ptp_rfic_clock=False,
+        sata_enabled=False,
+        sata_gen="gen1",
+        sata_mode="read-only",
+        gpio_enabled=False,
+        wr_enabled=False,
+        timed_tx=True,
+        jtagbone=True,
+        eth_sfp=0,
+        wr_sfp=1,
+    )
+    dut = Capability(**kwargs, variant="m2")
+    fields = dut._board.fields
+    assert fields.board_id.reset.value    == 0x00
+    assert fields.rfic_type.reset.value   == 0x0
+    assert fields.rfic_count.reset.value  == 1
+    assert fields.sample_bits.reset.value == 12
+
+    dut = Capability(**kwargs, variant="other", board_id=0x80, board_revision=2, rfic_type=0x8,
+        rfic_count=2, fpga_index=1, sample_bits=16)
+    fields = dut._board.fields
+    assert dut._board_info.fields.variant.reset.value == 3
+    assert fields.board_id.reset.value    == 0x80
+    assert fields.revision.reset.value    == 2
+    assert fields.rfic_type.reset.value   == 0x8
+    assert fields.rfic_count.reset.value  == 2
+    assert fields.fpga_index.reset.value  == 1
+    assert fields.sample_bits.reset.value == 16

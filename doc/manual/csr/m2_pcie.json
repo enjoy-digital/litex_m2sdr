@@ -1292,7 +1292,7 @@
        ],
        [
         "``0b11``",
-        "Reserved"
+        "Other board (see board register)."
        ]
       ]
      },
@@ -1342,6 +1342,82 @@
     "offset": 24,
     "reset": null,
     "size": 32
+   },
+   {
+    "access": "ro",
+    "description": "Board identification.",
+    "fields": [
+     {
+      "description": "Board ID.",
+      "name": "board_id",
+      "offset": 0,
+      "reset": 0,
+      "size": 8,
+      "values": [
+       [
+        "``0x00``",
+        "LiteX-M2SDR."
+       ],
+       [
+        "``0x80``-``0xff``",
+        "Board outside this repository."
+       ]
+      ]
+     },
+     {
+      "description": "Board revision (board specific).",
+      "name": "revision",
+      "offset": 8,
+      "reset": 0,
+      "size": 8,
+      "values": []
+     },
+     {
+      "description": "RFIC type.",
+      "name": "rfic_type",
+      "offset": 16,
+      "reset": 0,
+      "size": 4,
+      "values": [
+       [
+        "``0x0``",
+        "AD9361."
+       ],
+       [
+        "``0x8``-``0xf``",
+        "RFIC supported outside this repository."
+       ]
+      ]
+     },
+     {
+      "description": "Number of RFICs.",
+      "name": "rfic_count",
+      "offset": 20,
+      "reset": 1,
+      "size": 4,
+      "values": []
+     },
+     {
+      "description": "FPGA index on multi-FPGA boards (0: main FPGA).",
+      "name": "fpga_index",
+      "offset": 24,
+      "reset": 0,
+      "size": 2,
+      "values": []
+     },
+     {
+      "description": "RFIC sample resolution in bits (12: AD9361).",
+      "name": "sample_bits",
+      "offset": 26,
+      "reset": 12,
+      "size": 5,
+      "values": []
+     }
+    ],
+    "name": "board",
+    "offset": 28,
+    "reset": null,
+    "size": 31
    }
   ],
   "clk10_discipline": [
