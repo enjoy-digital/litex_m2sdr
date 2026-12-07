@@ -483,22 +483,17 @@ The streams are 64 bits wide, and 128 bits wide in a build with `--with-rfic-ove
 ### A subclass {#build-extend-example}
 
 This example inserts a block on the RX path and leaves TX untouched. The buffer stands for
-the processing. The script is loaded by its path because the repository also holds a Python
-package named `litex_m2sdr`, which hides the script from a plain `import`.
+the processing. `BaseSoC` is in the `litex_m2sdr.soc` module; `litex_m2sdr.py` is its command
+line.
 
 ```python
-import importlib.util
-
 from litex.soc.interconnect import stream
 from litex.soc.integration.builder import Builder
 from litepcie.common import dma_layout
 
-# Run from the repository root.
-spec  = importlib.util.spec_from_file_location("litex_m2sdr_soc", "litex_m2sdr.py")
-m2sdr = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(m2sdr)
+from litex_m2sdr.soc import BaseSoC
 
-class MySoC(m2sdr.BaseSoC):
+class MySoC(BaseSoC):
     def add_rfic_datapath(self, rfic_sink, rfic_source, tx_source, rx_sink):
         self.dsp = stream.Buffer(dma_layout(64))
         self.comb += [
