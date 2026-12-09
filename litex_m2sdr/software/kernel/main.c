@@ -412,9 +412,6 @@ static inline void litepcie_writel(struct litepcie_device *s, uint32_t addr, uin
 /*                                 Capabilities                                                   */
 /* -----------------------------------------------------------------------------------------------*/
 
-#ifdef LITEPCIE_HAS_SATA_DMA
-
-/* Check if the SoC has SATA capability */
 /* CSR base of DMA channel n (csr.h: fixed CSR locations of the DMA channels). */
 static uint32_t litepcie_dma_base(int n)
 {
@@ -456,6 +453,9 @@ static int litepcie_dma_channels(struct litepcie_device *s)
 	return channels;
 }
 
+#ifdef LITEPCIE_HAS_SATA_DMA
+
+/* Check if the SoC has SATA capability */
 static bool litepcie_soc_has_sata(struct litepcie_device *s)
 {
 #ifdef CSR_CAPABILITY_FEATURES_ADDR
@@ -1956,6 +1956,10 @@ static void litepcie_release_chdevs(struct litepcie_device *s)
 /*                                       PTP/PTM                                                  */
 /* -----------------------------------------------------------------------------------------------*/
 
+/* Default nominal time increment (Q8.24 ns/tick, 10 ns: the M2SDR 100 MHz time clock), for the
+ * gateware without the time_inc_nominal register. Used at probe with or without PTM. */
+#define TIME_CONTROL_INC_NOMINAL  0x0A000000U
+
 #ifdef CSR_PTM_REQUESTER_BASE
 
 /* Time Control Register Addresses */
@@ -1972,11 +1976,11 @@ static void litepcie_release_chdevs(struct litepcie_device *s)
 #define TIME_CONTROL_READ         (1 << CSR_TIME_GEN_CONTROL_READ_OFFSET)
 #define TIME_CONTROL_WRITE        (1 << CSR_TIME_GEN_CONTROL_WRITE_OFFSET)
 #define TIME_CONTROL_SYNC_ENABLE  (1 << CSR_TIME_GEN_CONTROL_SYNC_ENABLE_OFFSET)
-#define TIME_CONTROL_INC_NOMINAL  0x0A000000U
 
 /* PTM Offset in Nanoseconds (Adjust based on calibration) */
 static s64 ptm_offset_ns = -500;
 
+#ifdef CSR_PTP_DISCIPLINE_STATUS_ADDR
 #if defined(CSR_CAPABILITY_FEATURES_ADDR) && \
     defined(CSR_CAPABILITY_FEATURES_ETH_PTP_OFFSET) && \
     defined(CSR_CAPABILITY_FEATURES_ETH_PTP_SIZE)
@@ -1995,7 +1999,6 @@ static bool litepcie_has_eth_ptp(struct litepcie_device *dev)
 }
 #endif
 
-#ifdef CSR_PTP_DISCIPLINE_STATUS_ADDR
 static bool litepcie_time_owned_by_eth_ptp(struct litepcie_device *dev)
 {
 	u32 status;
