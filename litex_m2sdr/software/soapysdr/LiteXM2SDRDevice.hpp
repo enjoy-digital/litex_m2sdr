@@ -421,6 +421,7 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
     long long _tx_gating_lead_ns = 20000;
     long long _tx_gating_hold_ns = 10000;
     void setTxGating(bool enable);
+    bool refreshTxPaceAnchor(void);
     /* PLLB feedback block last written to the SI5351, so runtime retrims
      * only touch the registers that changed. */
     struct m2sdr_si5351_pllb_state _si5351_pllb = {};
@@ -445,6 +446,9 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
     /* The host link carries the TX header to the gate: PCIe, or USB3 with a gateware that
      * marks its TX frames (M2SDR_FEATURE_USB3_TX_HEADER). */
     bool _tx_gate_link_supported = false;
+    /* Ethernet: the level of the TX FIFO of the gateware can be read (M2SDR_FEATURE_ETH_TX_STATUS),
+     * for the timed-TX check (see txEthCheckEstimate()). */
+    bool _tx_eth_fifo_level_supported = false;
     /* RFIC oversampling image (2T2R above 61.44 MSPS); a standard image runs these rates in
      * 1T1R only. */
     bool _rfic_oversampling = false;
@@ -525,6 +529,14 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
         long long start_time_ns = 0;
         /* End time of the last samples returned by readStream() (0: none yet). */
         std::atomic<long long> last_end_ns{0};
+        /* USB3: board time against the host clock, from the RX samples (see rxTrackBoardOffset()):
+         * the largest end time minus host time of the windows in progress and last, and the host
+         * time of the last update (0: none). */
+        long long board_off_cur  = 0;
+        long long board_off_prev = 0;
+        long long board_off_window_ns = 0;
+        std::atomic<long long> board_off_ns{0};
+        std::atomic<long long> board_off_host_ns{0};
         long long time0_ns = 0;
         int64_t time0_count = 0;
         long long remainderTimeNs = 0;
@@ -572,6 +584,10 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
         long long pace_board_anchor_ns = 0;
         bool pace_board_valid = false;
         uint64_t paced_buffers = 0;
+        /* Hardware timed TX over LiteEth: the buffers are paced on their transmit time. */
+        bool pace_time_valid = false;
+        long long pace_time_base_ns = 0;
+        uint64_t pace_time_buffers = 0;
 
         bool timed_tx_enabled = true;
         /* Hardware timed-TX gate engaged: air-times travel in the per-buffer DMA header and
@@ -592,6 +608,14 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
          * and the samples written since (SoapyUHD stamps only the first write of a burst). */
         bool hw_next_valid = false;
         unsigned hw_check_count = 0;
+        /* Ethernet: time of the next check (each one reads a register over the link). */
+        std::chrono::steady_clock::time_point hw_eth_check_next;
+        /* USB3: host time of the last write, to find the TX ring run dry (see writeStream()). */
+        std::chrono::steady_clock::time_point hw_last_write;
+        /* Last read of the board clock for the TX checks (see txBoardTimeNs()): board time and
+         * host time at the middle of the read (host 0: none). */
+        long long board_read_ns = 0;
+        std::chrono::steady_clock::time_point board_read_host;
         /* First estimate of a burst (just after its stamp, so on time): reference for the
          * next checks, which then only see the drift (the estimate has a fixed bias). */
         bool hw_check_ref_valid = false;
@@ -672,9 +696,12 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
         size_t userOffset,
         bool holdLast,
         const long timeoutUs);
-    long long txCheckNowNs();
+    long long txCheckNowNs(bool *rx_lag = nullptr);
+    long long txBoardTimeNs();
+    void rxTrackBoardOffset(long long end_ns);
     long long txReaderLiveCount(long long irq_count);
     long long txCheckMinBurstSamples() const;
+    bool txEthCheckEstimate(long long &estimate_ns, bool &exact);
     long long rxSampleGridTimeNs(long long hw_time_ns, size_t samples);
     void markTxRemainderTime(const long long payloadTimeNs);
     void setBandwidthUnlocked(
@@ -716,6 +743,20 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
      * LiteEth streams through its own UDP helper. */
     bool usesLibm2sdrStream() const {
         return isLitePCIe() || isLiteUSB();
+    }
+
+    /* Links whose buffers can carry the RX/TX headers: the libm2sdr streams and the raw UDP
+     * stream of Ethernet (the VRT packets have their own timestamps). */
+    bool usesStreamHeaders() const {
+        return usesLibm2sdrStream() ||
+               (isLiteEth() && _eth_mode == SoapyLiteXM2SDREthernetMode::UDP);
+    }
+
+    /* Ethernet with a header in use on the gateware side: the UDP buffers are the frames of
+     * the FPGA (M2SDR_BUFFER_BYTES), in both directions since they share the UDP helper. */
+    bool liteEthFramed() const {
+        return isLiteEth() && _eth_mode == SoapyLiteXM2SDREthernetMode::UDP &&
+               (_rx_dma_header_bytes != 0 || (_tx_dma_header_supported && _tx_gate_link_supported));
     }
 
     void interleaveCF32(

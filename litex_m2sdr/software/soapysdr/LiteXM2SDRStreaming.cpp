@@ -168,9 +168,19 @@ static TimedTxMode get_kwargs_timed_tx_mode(
 
 #if USE_LITEETH
 static constexpr uint64_t LITEETH_PACE_RESYNC_BUFFERS = 1024;
-/* Ethernet TX FIFO of the gateware: the pacing restarts its timeline when it is behind by more
- * than half of it, as catching up at the line rate would overflow it. */
+/* Ethernet TX FIFO of the gateware (eth_tx_streamer, 256 KiB): the pacing restarts its timeline
+ * when it is behind by more than half of it, as catching up at the line rate would overflow it.
+ * Hardware timed TX: longest lead of a buffer on its transmit time, and age at which the board
+ * time is read again. */
 static constexpr double LITEETH_TX_FIFO_BYTES = 256.0 * 1024.0;
+static constexpr long long LITEETH_TX_LEAD_MAX_NS = 5000000;
+static constexpr std::chrono::milliseconds LITEETH_PACE_ANCHOR_MAX_AGE(500);
+/* Round trip above which a read of the board time is not used as a pacing anchor. */
+static constexpr std::chrono::microseconds LITEETH_PACE_ANCHOR_MAX_RTT(500);
+/* Timed-TX check (see writeStream()): period, and the level of the TX FIFO (in 64-bit words, two
+ * datagrams) from which the FIFO of the RFIC behind it is full. */
+static constexpr std::chrono::milliseconds LITEETH_TX_CHECK_PERIOD(20);
+static constexpr uint32_t LITEETH_TX_CHECK_MIN_WORDS = 256;
 static constexpr size_t VRT_SIGNAL_HEADER_BYTES = 20;
 static constexpr size_t VRT_RX_DATA_WORDS_DEFAULT = 256;
 static constexpr size_t VRT_RX_PAYLOAD_BYTES_DEFAULT = VRT_RX_DATA_WORDS_DEFAULT * sizeof(uint32_t);
@@ -236,6 +246,7 @@ static LiteEthUdpSettings make_liteeth_rx_udp_settings(
     const SoapySDR::Kwargs &device_args,
     const std::string &eth_ip,
     bool is_vrt,
+    bool framed,
     size_t bytes_per_complex,
     size_t channel_count)
 {
@@ -249,6 +260,8 @@ static LiteEthUdpSettings make_liteeth_rx_udp_settings(
     settings.tx_enable = !is_vrt;
     settings.buffer_bytes = is_vrt
         ? VRT_RX_PACKET_BYTES_DEFAULT
+        : framed
+        ? static_cast<size_t>(M2SDR_BUFFER_BYTES)
         : get_kwargs_size(stream_args, device_args, "udp_buf_complex", 4096) *
             bytes_per_complex * channel_count;
     settings.buffer_count = get_kwargs_size(stream_args, device_args, "udp_buf_count", 64);
@@ -260,6 +273,7 @@ static LiteEthUdpSettings make_liteeth_tx_udp_settings(
     const SoapySDR::Kwargs &stream_args,
     const SoapySDR::Kwargs &device_args,
     const std::string &eth_ip,
+    bool framed,
     size_t bytes_per_complex,
     size_t channel_count)
 {
@@ -268,8 +282,10 @@ static LiteEthUdpSettings make_liteeth_tx_udp_settings(
     settings.log_name = "LiteEth UDP";
     settings.remote_ip = get_kwargs_string(stream_args, device_args, "udp_ip", eth_ip.c_str());
     settings.port = get_kwargs_port(stream_args, device_args, "udp_port", 2345);
-    settings.buffer_bytes = get_kwargs_size(stream_args, device_args, "udp_buf_complex", 4096) *
-        bytes_per_complex * channel_count;
+    settings.buffer_bytes = framed
+        ? static_cast<size_t>(M2SDR_BUFFER_BYTES)
+        : get_kwargs_size(stream_args, device_args, "udp_buf_complex", 4096) *
+            bytes_per_complex * channel_count;
     settings.buffer_count = get_kwargs_size(stream_args, device_args, "udp_buf_count", 64);
     settings.sndbuf_bytes = get_kwargs_int(stream_args, device_args, "udp_sndbuf", 8 * 1024 * 1024);
     return settings;
@@ -433,7 +449,7 @@ SoapySDR::Stream *SoapyLiteXM2SDR::setupStream(
             /* Lazy-init UDP helper (enable RX+TX to mirror DMA symmetry). */
             const bool is_vrt = (_eth_mode == SoapyLiteXM2SDREthernetMode::VRT);
             const LiteEthUdpSettings udp_settings = make_liteeth_rx_udp_settings(
-                searchArgs, _deviceArgs, _eth_ip, is_vrt,
+                searchArgs, _deviceArgs, _eth_ip, is_vrt, liteEthFramed(),
                 _bytesPerComplex, selected_channels.size());
             if (!_udp_inited) {
                 init_liteeth_udp(&_udp, _eth_ip, udp_settings);
@@ -455,9 +471,21 @@ SoapySDR::Stream *SoapyLiteXM2SDR::setupStream(
                 }
             }
 
+            /* RX header: each buffer is a frame of the FPGA, found with the sync word of its
+             * header, which carries the time of its first sample. */
+            if (_rx_dma_header_bytes != 0) {
+                if (_udp.buf_size != M2SDR_BUFFER_BYTES)
+                    throw std::runtime_error("LiteEth UDP buffers do not match the FPGA frames");
+                liteeth_udp_set_rx_frame_sync(&_udp, 1, M2SDR_DMA_HEADER_SYNC_WORD);
+                int rc = m2sdr_set_rx_header(_dev, true, true);
+                if (rc != M2SDR_ERR_OK)
+                    throw std::runtime_error(
+                        "m2sdr_set_rx_header failed: " + std::string(m2sdr_strerror(rc)));
+            }
+
             _rx_buf_size  = (_eth_mode == SoapyLiteXM2SDREthernetMode::VRT)
                             ? VRT_RX_PAYLOAD_BYTES_DEFAULT
-                            : _udp.buf_size;
+                            : _udp.buf_size - _rx_dma_header_bytes;
             _rx_buf_count = _udp.buf_count;
 
             _rx_stream.buf = std::malloc(_rx_buf_size * _rx_buf_count);
@@ -533,8 +561,8 @@ SoapySDR::Stream *SoapyLiteXM2SDR::setupStream(
          * In hardware mode air-times travel in the header and the gate holds/drops each buffer,
          * so the software timeline stays off and timed writes stamp the first buffer of each
          * burst directly (see writeStream()). "auto" falls back to the software timeline when
-         * the gateware has no gate (capability features CSR, read at open) or on the LiteEth transport; an explicit
-         * "hardware" there is a configuration error and fails loudly. */
+         * the gateware has no gate on this link (capability features CSR, read at open) or in
+         * eth_mode=vrt; an explicit "hardware" there is a configuration error and fails loudly. */
         TimedTxMode timed_tx_mode = get_kwargs_timed_tx_mode(searchArgs, _deviceArgs);
         const bool tx_gate_usable = _tx_dma_header_supported && _tx_gate_link_supported;
         if (timed_tx_mode == TimedTxMode::Auto) {
@@ -542,7 +570,7 @@ SoapySDR::Stream *SoapyLiteXM2SDR::setupStream(
         } else if (timed_tx_mode == TimedTxMode::Hardware && !tx_gate_usable) {
             throw std::runtime_error(
                 "timed_tx=hardware requested but the timed-TX gate is unavailable "
-                "(gate not advertised by this gateware's capability CSR, or LiteEth transport); "
+                "(not advertised for this link by the capability CSR of the gateware); "
                 "use timed_tx=software or update the gateware");
         }
         _tx_stream.timed_tx_hardware = (timed_tx_mode == TimedTxMode::Hardware);
@@ -615,7 +643,7 @@ SoapySDR::Stream *SoapyLiteXM2SDR::setupStream(
             }
             if (!_udp_inited) {
                 const LiteEthUdpSettings udp_settings = make_liteeth_tx_udp_settings(
-                    searchArgs, _deviceArgs, _eth_ip,
+                    searchArgs, _deviceArgs, _eth_ip, liteEthFramed(),
                     _bytesPerComplex, selected_channels.size());
                 init_liteeth_udp(&_udp, _eth_ip, udp_settings);
                 _udp_inited = true;
@@ -625,7 +653,20 @@ SoapySDR::Stream *SoapyLiteXM2SDR::setupStream(
                 }
             }
 
-            _tx_buf_size  = _udp.buf_size;
+            /* Hardware timed TX: each buffer is a frame of the FPGA and starts with the TX
+             * header, found by the gateware at the start of a datagram. */
+            if (_tx_stream.timed_tx_hardware && _udp.buf_size != M2SDR_BUFFER_BYTES)
+                throw std::runtime_error("LiteEth UDP buffers do not match the FPGA frames");
+            {
+                int rc = m2sdr_set_tx_header(_dev, _tx_stream.timed_tx_hardware);
+                if (rc != M2SDR_ERR_OK && _tx_stream.timed_tx_hardware)
+                    throw std::runtime_error(
+                        "m2sdr_set_tx_header failed: " + std::string(m2sdr_strerror(rc)));
+            }
+            if (_tx_stream.timed_tx_hardware)
+                (void)m2sdr_get_tx_underflow(_dev, &_tx_gate_underflow_last);
+
+            _tx_buf_size  = _udp.buf_size - _tx_dma_header_bytes;
             _tx_buf_count = _udp.buf_count;
 
             _tx_stream.buf = std::malloc(_tx_buf_size * _tx_buf_count);
@@ -799,6 +840,11 @@ void SoapyLiteXM2SDR::closeStream(SoapySDR::Stream *stream) {
             (void)m2sdr_stream_release(_dev, M2SDR_RX);
         } else if (isLiteEth()) {
             std::free(_rx_stream.buf);
+            if (_rx_dma_header_bytes != 0) {
+                (void)m2sdr_set_rx_header(_dev, false, false);
+                if (_udp_inited)
+                    liteeth_udp_set_rx_frame_sync(&_udp, 0, 0);
+            }
         }
         _rx_stream.buf = NULL;
         _rx_stream.opened = false;
@@ -810,6 +856,8 @@ void SoapyLiteXM2SDR::closeStream(SoapySDR::Stream *stream) {
             (void)m2sdr_stream_release(_dev, M2SDR_TX);
         } else if (isLiteEth()) {
             std::free(_tx_stream.buf);
+            if (_tx_stream.timed_tx_hardware)
+                (void)m2sdr_set_tx_header(_dev, false);
         }
         _tx_stream.buf = NULL;
         _tx_stream.opened = false;
@@ -876,6 +924,7 @@ int SoapyLiteXM2SDR::activateStream(
         _rx_stream.time0_ns = this->getHardwareTime("");
         _rx_stream.time0_count = _rx_stream.user_count;
         _rx_stream.time_valid = (_rx_stream.samplerate > 0.0);
+        _rx_stream.board_off_host_ns.store(0, std::memory_order_relaxed);
         /* Capture starts while activation is still configuring the datapath,
          * so the first buffers can legitimately carry hardware timestamps
          * slightly older than the anchor read above: only seed the
@@ -928,13 +977,13 @@ int SoapyLiteXM2SDR::activateStream(
             }
             _tx_stream.pace_host_anchor = std::chrono::steady_clock::now();
             _tx_stream.pace_board_valid = false;
-            try {
-                _tx_stream.pace_board_start_ns = this->getHardwareTime("");
-                _tx_stream.pace_board_anchor_ns = _tx_stream.pace_board_start_ns;
+            _tx_stream.pace_time_valid = false;
+            if (refreshTxPaceAnchor()) {
+                _tx_stream.pace_board_start_ns = _tx_stream.pace_board_anchor_ns;
                 _tx_stream.pace_board_valid = true;
-            } catch (const std::exception &e) {
+            } else {
                 SoapySDR::logf(SOAPY_SDR_WARNING,
-                    "LiteEth TX pacing falls back to the host clock: %s", e.what());
+                    "LiteEth TX pacing falls back to the host clock: board time not readable");
             }
             _tx_stream.paced_buffers = 0;
             _tx_stream.user_count = 0;
@@ -959,6 +1008,8 @@ int SoapyLiteXM2SDR::activateStream(
         _tx_stream.hw_ref_pending = false;
         _tx_stream.hw_ref_nsamples = 0;
         _tx_stream.hw_restamp_on_time = false;
+        _tx_stream.board_read_host = {};
+        _tx_stream.hw_last_write = {};
         if (_tx_stream.timed_tx_enabled)
             initTimedTxTimeline();
         if (flags & SOAPY_SDR_HAS_TIME) {
@@ -1155,6 +1206,26 @@ void SoapyLiteXM2SDR::refreshTimedTxDefaults()
         _tx_stream.timed_tx_late_margin_ns =
             samples_to_ns(_tx_stream.samplerate,
                           static_cast<long long>(this->getStreamMTU(TX_STREAM)));
+    }
+}
+
+/* Ethernet TX pacing: a (host, board) time pair. The board time is read over Etherbone, and
+ * a read delayed on the link (by the TX stream, or by the host) would shift the pacing late:
+ * the host time is taken on both sides of the read, the board time is placed at their middle,
+ * and a slow read leaves the previous pair in use. */
+bool SoapyLiteXM2SDR::refreshTxPaceAnchor(void)
+{
+    try {
+        const auto t0 = std::chrono::steady_clock::now();
+        const long long board_ns = this->getHardwareTime("");
+        const auto t1 = std::chrono::steady_clock::now();
+        if (_tx_stream.pace_board_valid && (t1 - t0) > LITEETH_PACE_ANCHOR_MAX_RTT)
+            return false;
+        _tx_stream.pace_board_anchor_ns = board_ns;
+        _tx_stream.pace_host_anchor     = t0 + (t1 - t0) / 2;
+        return true;
+    } catch (const std::exception &) {
+        return false;
     }
 }
 
@@ -1465,18 +1536,25 @@ int SoapyLiteXM2SDR::acquireReadBuffer(
             return static_cast<int>(payload_bytes / (_nChannels * _bytesPerComplex));
         }
 
-        buffs[0] = src;
+        buffs[0] = src + _rx_dma_header_bytes;
         handle   = 0; /* dummy for LiteEth path */
-        /* Raw UDP packets carry no timestamp; synthesize one from the board
-         * time anchored at activation. Lost packets shift this late, so use
-         * eth_mode=vrt when accurate RX time matters. */
+        /* With the RX header, each buffer carries the board time of its first sample, exact
+         * through lost datagrams. Without it, the time is synthesized from the board time
+         * anchored at activation, and lost packets shift it late. */
         _rx_stream.user_count++;
         if (_rx_stream.time_valid && !(flags & SOAPY_SDR_HAS_TIME)) {
             const size_t samples_per_buffer = getStreamMTU(stream);
-            timeNs = _rx_stream.time0_ns +
-                     samples_to_ns(_rx_stream.samplerate,
-                                   static_cast<long long>(_rx_stream.user_count - _rx_stream.time0_count) *
-                                   static_cast<long long>(samples_per_buffer));
+            struct m2sdr_metadata meta;
+            if (_rx_dma_header_bytes != 0 &&
+                m2sdr_get_buffer_metadata(_dev, M2SDR_RX, buffs[0], &meta) == M2SDR_ERR_OK &&
+                (meta.flags & M2SDR_META_FLAG_HAS_TIME)) {
+                timeNs = static_cast<long long>(meta.timestamp);
+            } else {
+                timeNs = _rx_stream.time0_ns +
+                         samples_to_ns(_rx_stream.samplerate,
+                                       static_cast<long long>(_rx_stream.user_count - _rx_stream.time0_count) *
+                                       static_cast<long long>(samples_per_buffer));
+            }
             flags |= SOAPY_SDR_HAS_TIME;
             if (timeNs < _rx_stream.last_time_ns)
                 timeNs = _rx_stream.last_time_ns;
@@ -1649,6 +1727,8 @@ int SoapyLiteXM2SDR::acquireWriteBuffer(
         if (!dst) {
             return SOAPY_SDR_TIMEOUT;
         }
+        /* The samples follow the TX header, written when the buffer is released. */
+        dst += _tx_dma_header_bytes;
         buffs[0] = dst;
         handle   = _tx_stream.user_count++;
         _tx_stream.pendingWriteBufs[handle] = dst;
@@ -1683,12 +1763,10 @@ void SoapyLiteXM2SDR::releaseWriteBuffer(
                 buf = it->second;
         } else if (isLiteEth()) {
             auto it = _tx_stream.pendingWriteBufs.find(handle);
-            if (it != _tx_stream.pendingWriteBufs.end()) {
+            if (it != _tx_stream.pendingWriteBufs.end())
                 buf = it->second;
-                _tx_stream.pendingWriteBufs.erase(it);
-            } else {
+            else
                 buf = reinterpret_cast<uint8_t*>(_tx_stream.remainderBuff);
-            }
         } else {
             return;
         }
@@ -1724,24 +1802,69 @@ void SoapyLiteXM2SDR::releaseWriteBuffer(
             _tx_stream.pendingWriteBufs.erase(it);
         }
     } else if (isLiteEth()) {
-        if (numElems >= mtu) {
+        const bool timed = (flags & SOAPY_SDR_HAS_TIME) != 0;
+        {
             auto it = _tx_stream.pendingWriteBufs.find(handle);
             if (it != _tx_stream.pendingWriteBufs.end()) {
+                /* Hardware timed TX: the header carries the transmit time of the buffer, 0
+                 * for a buffer that follows the previous one. */
+                if (_tx_dma_header_bytes != 0)
+                    m2sdr_write_tx_header(it->second - _tx_dma_header_bytes,
+                                          timed ? static_cast<uint64_t>(timeNs) : 0);
                 _tx_stream.pendingWriteBufs.erase(it);
             }
         }
-        if (_tx_stream.rate_pacing && _tx_stream.samplerate > 0.0) {
+
+        /* Hardware timed TX: the gate holds a buffer in the TX FIFO of the gateware until its
+         * transmit time, and UDP has no flow control, so a buffer sent too early overflows the
+         * FIFO. A buffer is sent a lead before its transmit time at the earliest, the lead being
+         * half of the FIFO at the stream rate. The transmit time of a buffer without a time
+         * follows from the last timed one. */
+        bool time_paced = false;
+        if (_tx_stream.timed_tx_hardware && _tx_stream.rate_pacing &&
+            _tx_stream.samplerate > 0.0 && _tx_stream.pace_board_valid) {
+            if (timed) {
+                _tx_stream.pace_time_base_ns = timeNs;
+                _tx_stream.pace_time_buffers = 0;
+                _tx_stream.pace_time_valid   = true;
+            }
+            if (_tx_stream.pace_time_valid) {
+                const auto now = std::chrono::steady_clock::now();
+                if (now - _tx_stream.pace_host_anchor > LITEETH_PACE_ANCHOR_MAX_AGE)
+                    refreshTxPaceAnchor(); /* Keeps the previous pair on a failed or slow read. */
+                const double bytes_per_s =
+                    _tx_stream.samplerate * _nChannels * _bytesPerComplex;
+                const long long lead_ns = std::min<long long>(
+                    LITEETH_TX_LEAD_MAX_NS,
+                    static_cast<long long>(0.5e9 * LITEETH_TX_FIFO_BYTES / bytes_per_s));
+                const long long buffer_time_ns = _tx_stream.pace_time_base_ns +
+                    samples_to_ns(_tx_stream.samplerate,
+                        static_cast<long long>(_tx_stream.pace_time_buffers) *
+                        static_cast<long long>(mtu));
+                const auto target = _tx_stream.pace_host_anchor + std::chrono::nanoseconds(
+                    buffer_time_ns - lead_ns - _tx_stream.pace_board_anchor_ns);
+                /* In slices: a stream being stopped does not wait for a far transmit time. */
+                while (!_tx_stream.stop_requested.load()) {
+                    const auto wait_now = std::chrono::steady_clock::now();
+                    if (target <= wait_now)
+                        break;
+                    std::this_thread::sleep_until(
+                        std::min(target, wait_now + std::chrono::milliseconds(10)));
+                }
+                _tx_stream.pace_time_buffers++;
+                if (flags & SOAPY_SDR_END_BURST)
+                    _tx_stream.pace_time_valid = false;
+                time_paced = true;
+            }
+        }
+
+        if (!time_paced && _tx_stream.rate_pacing && _tx_stream.samplerate > 0.0) {
             /* Refresh the (host, board) anchor pair at a coarse cadence; the
              * board-time query costs an Etherbone round trip, while host
              * oscillator drift between refreshes stays in the ppm range. */
             if (_tx_stream.pace_board_valid &&
                 (_tx_stream.paced_buffers % LITEETH_PACE_RESYNC_BUFFERS) == 0) {
-                try {
-                    _tx_stream.pace_board_anchor_ns = this->getHardwareTime("");
-                    _tx_stream.pace_host_anchor = std::chrono::steady_clock::now();
-                } catch (const std::exception &) {
-                    /* Keep pacing on the previous anchors. */
-                }
+                refreshTxPaceAnchor(); /* Keeps the previous pair on a failed or slow read. */
             }
             auto pace_target = [&]() {
                 const long long samples =
@@ -1768,15 +1891,15 @@ void SoapyLiteXM2SDR::releaseWriteBuffer(
                 static_cast<long long>(0.5e9 * LITEETH_TX_FIFO_BYTES / bytes_per_s));
             if (now - target > max_lag) {
                 _tx_stream.paced_buffers = 0;
-                _tx_stream.pace_host_anchor = now;
                 if (_tx_stream.pace_board_valid) {
-                    try {
-                        _tx_stream.pace_board_anchor_ns = this->getHardwareTime("");
-                        _tx_stream.pace_host_anchor = std::chrono::steady_clock::now();
-                        _tx_stream.pace_board_start_ns = _tx_stream.pace_board_anchor_ns;
-                    } catch (const std::exception &) {
-                        _tx_stream.pace_board_valid = false;
-                    }
+                    /* Starts from the board time now, from a new pair or the previous one. */
+                    refreshTxPaceAnchor();
+                    _tx_stream.pace_board_start_ns = _tx_stream.pace_board_anchor_ns +
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() -
+                            _tx_stream.pace_host_anchor).count();
+                } else {
+                    _tx_stream.pace_host_anchor = now;
                 }
                 target = pace_target();
             }
@@ -2154,10 +2277,52 @@ int SoapyLiteXM2SDR::readStream(
         _rx_stream.remainderOffset = 0;
     }
 
-    if (flags & SOAPY_SDR_HAS_TIME)
-        _rx_stream.last_end_ns.store(timeNs + samples_to_ns(_rx_stream.samplerate,
-            static_cast<long long>(samp_avail + n)), std::memory_order_relaxed);
+    if (flags & SOAPY_SDR_HAS_TIME) {
+        const long long end_ns = timeNs + samples_to_ns(_rx_stream.samplerate,
+            static_cast<long long>(samp_avail + n));
+        _rx_stream.last_end_ns.store(end_ns, std::memory_order_relaxed);
+        if (isLiteUSB())
+            rxTrackBoardOffset(end_ns);
+    }
     return static_cast<int>(samp_avail + n);
+}
+
+static long long steady_ns(const std::chrono::steady_clock::time_point t)
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
+}
+
+/* USB3: board time against the host clock, for the timed-TX checks.
+ *
+ * The end time of the last RX samples lags the board time by their delivery: USB3 delivers the RX
+ * buffers by transfers of several, all at the end of the transfer. At 5 MSPS 2R the end of the
+ * last samples read was 1.8 ms behind, and the estimate of the timed-TX check read that much early
+ * (more at lower rates). The samples just read end at the board time at the latest: the end time
+ * minus the host time at the read is the offset of the two clocks minus a delay, the smallest for
+ * the last buffer of a transfer read as soon as it arrives. The largest over a window of 50 ms
+ * (with the one before: a new window starts from the last) is the offset within a few tens of
+ * microseconds. The two clocks drift apart by a few ppm: under a microsecond over the windows. */
+void SoapyLiteXM2SDR::rxTrackBoardOffset(long long end_ns)
+{
+    static constexpr long long window_ns = 50000000;
+    const long long host_ns = steady_ns(std::chrono::steady_clock::now());
+    const long long off = end_ns - host_ns;
+    if (_rx_stream.board_off_host_ns.load(std::memory_order_relaxed) == 0 ||
+        host_ns - _rx_stream.board_off_host_ns.load(std::memory_order_relaxed) > window_ns) {
+        /* First samples, or after a pause of the reader: start again. */
+        _rx_stream.board_off_cur       = off;
+        _rx_stream.board_off_prev      = off;
+        _rx_stream.board_off_window_ns = host_ns;
+    } else if (host_ns - _rx_stream.board_off_window_ns > window_ns) {
+        _rx_stream.board_off_prev      = _rx_stream.board_off_cur;
+        _rx_stream.board_off_cur       = off;
+        _rx_stream.board_off_window_ns = host_ns;
+    } else {
+        _rx_stream.board_off_cur = std::max(_rx_stream.board_off_cur, off);
+    }
+    _rx_stream.board_off_ns.store(std::max(_rx_stream.board_off_cur, _rx_stream.board_off_prev),
+        std::memory_order_relaxed);
+    _rx_stream.board_off_host_ns.store(host_ns, std::memory_order_relaxed);
 }
 
 /* Time of an RX buffer on the sample grid.
@@ -2212,6 +2377,9 @@ long long SoapyLiteXM2SDR::rxSampleGridTimeNs(long long hw_time_ns, size_t sampl
 long long SoapyLiteXM2SDR::txReaderLiveCount(long long irq_count)
 {
 #ifdef CSR_PCIE_DMA0_READER_TABLE_LOOP_STATUS_ADDR
+    /* USB3: the count is the one of the transfers completed, collected at the call. */
+    if (!isLitePCIe())
+        return irq_count;
     const long long count = static_cast<long long>(_tx_buf_count);
     uint32_t loop_status = 0;
     if (count <= 0 || irq_count <= 0 ||
@@ -2228,14 +2396,52 @@ long long SoapyLiteXM2SDR::txReaderLiveCount(long long irq_count)
 }
 
 /* Board time for the timed-TX checks: the end of the last RX samples when an RX stream runs
- * (no register access, which costs on every TX write), the board clock otherwise. */
-long long SoapyLiteXM2SDR::txCheckNowNs()
+ * (no register access, which costs on every TX write; *rx_lag set: it lags the board time by
+ * their delivery), USB3 with an RX stream: the board time from them (see rxTrackBoardOffset()),
+ * the board clock otherwise. */
+long long SoapyLiteXM2SDR::txCheckNowNs(bool *rx_lag)
 {
+    if (rx_lag)
+        *rx_lag = false;
+    if (_rx_stream.opened && isLiteUSB()) {
+        const long long host_ns = steady_ns(std::chrono::steady_clock::now());
+        const long long updated = _rx_stream.board_off_host_ns.load(std::memory_order_relaxed);
+        if (updated != 0 && host_ns - updated < 100000000)
+            return host_ns + _rx_stream.board_off_ns.load(std::memory_order_relaxed);
+    }
     const long long rx_end = _rx_stream.last_end_ns.load(std::memory_order_relaxed);
-    if (_rx_stream.opened && rx_end != 0)
+    if (_rx_stream.opened && rx_end != 0) {
+        if (rx_lag)
+            *rx_lag = true;
         return rx_end;
+    }
+    return txBoardTimeNs();
+}
+
+/* Board clock for the timed-TX checks, 0 on a failed read. A read costs a round trip on the link:
+ * about 1 us over PCIe, but 1.5 ms over USB3 while the TX stream runs (the control transfers wait
+ * behind the bulk ones). Read at each write that starts a burst, it made a stream stop for good
+ * after a stall of the writer: each write was then late and dropped, and each drop read the clock
+ * again, so the writer, already behind, lost 1.5 ms per write against 0.4 ms of samples, and
+ * never caught up (measured over USB3 at 5 MSPS with a 30 ms stall: the stream silent for its
+ * last 3.5 s). So a read serves for 10 ms, the time elapsed since its middle added. */
+long long SoapyLiteXM2SDR::txBoardTimeNs()
+{
+    static constexpr std::chrono::milliseconds max_age(10);
+    const auto now = std::chrono::steady_clock::now();
+    if (_tx_stream.board_read_host.time_since_epoch().count() != 0 &&
+        now - _tx_stream.board_read_host < max_age) {
+        return _tx_stream.board_read_ns + std::chrono::duration_cast<std::chrono::nanoseconds>(
+            now - _tx_stream.board_read_host).count();
+    }
     try {
-        return this->getHardwareTime("");
+        const auto t0 = std::chrono::steady_clock::now();
+        const long long board_ns = this->getHardwareTime("");
+        const auto t1 = std::chrono::steady_clock::now();
+        _tx_stream.board_read_ns   = board_ns;
+        _tx_stream.board_read_host = t0 + (t1 - t0) / 2;
+        return board_ns + std::chrono::duration_cast<std::chrono::nanoseconds>(
+            t1 - _tx_stream.board_read_host).count();
     } catch (const std::exception &) {
         return 0;
     }
@@ -2267,6 +2473,49 @@ long long SoapyLiteXM2SDR::txCheckMinBurstSamples() const
 
 /* TX FIFO of the gateware between the DMA reader and the RFIC (bytes). */
 #define M2SDR_TX_FIFO_BYTES 65536LL
+/* USB3: TX FIFO of the Bulk OUT endpoint, before it (see gateware/usb3.py), and the packet slots
+ * of the endpoint (16 of 1 KiB, before that one), in bytes. */
+#define M2SDR_USB3_TX_FIFO_BYTES (262144LL + 16384LL)
+
+/* Ethernet: estimate of the timed-TX check, the time the next sample should air at minus the time
+ * it airs at (negative: late), as for PCIe. That sample airs after the TX FIFO of the Ethernet
+ * streamer, the FIFO of the RFIC behind it (64 KiB of 16-bit samples, after the 8-bit expansion)
+ * and the samples of the buffer not sent yet. The board time comes from the pacing anchor, at the
+ * middle of the read of the level; a slow read is not used. The FIFO of the RFIC is full only
+ * while the TX FIFO holds data: with less (exact = false), the estimate is a bound, early or on
+ * time, never late. */
+bool SoapyLiteXM2SDR::txEthCheckEstimate(long long &estimate_ns, bool &exact)
+{
+#if USE_LITEETH && defined(CSR_ETH_TX_STATUS_FIFO_LEVEL_ADDR)
+    if (!_tx_eth_fifo_level_supported || !_tx_stream.pace_board_valid || _nChannels == 0)
+        return false;
+    uint32_t words = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (m2sdr_reg_read(_dev, CSR_ETH_TX_STATUS_FIFO_LEVEL_ADDR, &words) != 0)
+        return false;
+    const auto t1 = std::chrono::steady_clock::now();
+    /* A level above the depth is the answer to another read. */
+    if ((t1 - t0) > LITEETH_PACE_ANCHOR_MAX_RTT || words > LITEETH_TX_FIFO_BYTES / 8)
+        return false;
+    const long long board_ns = _tx_stream.pace_board_anchor_ns +
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            t0 + (t1 - t0) / 2 - _tx_stream.pace_host_anchor).count();
+    const long long now_ns = board_ns - _rx_stream.grid_offset_ns.load(std::memory_order_relaxed);
+    const long long nch = static_cast<long long>(_nChannels);
+    const long long queued = static_cast<long long>(words) * 8 / (nch * _bytesPerComplex) +
+        M2SDR_TX_FIFO_BYTES / (nch * 4) + static_cast<long long>(_tx_stream.remainderOffset);
+    const long long air_next_ns = now_ns + samples_to_ns(_tx_stream.samplerate, queued);
+    const long long intended_ns = _tx_stream.hw_next_ns -
+        (_tx_gate_offset_applied_ns - _tx_gate_pipeline_ns);
+    estimate_ns = intended_ns - air_next_ns;
+    exact = words >= LITEETH_TX_CHECK_MIN_WORDS;
+    return true;
+#else
+    (void)estimate_ns;
+    (void)exact;
+    return false;
+#endif
+}
 
 /* Write to the TX stream. */
 int SoapyLiteXM2SDR::writeStream(
@@ -2330,11 +2579,55 @@ int SoapyLiteXM2SDR::writeStream(
      * is back on time. Without this, after an underflow the samples went out late by the
      * duration of the gap, for the rest of the stream. */
     if (_tx_stream.timed_tx_hardware && _tx_stream.samplerate > 0.0 && returnedElems > 0) {
-        if (has_time) {
+        /* USB3: a writer that stalls longer than the TX queue (the ring and the FIFOs of the
+         * gateware: 21 ms at 5 MSPS 2T) lets the ring run dry, and USB3, unlike PCIe, reports no
+         * underflow: the samples written after the stall went out late by the gap, for the rest
+         * of the burst (8.4 ms late after each 30 ms stall at 5 MSPS, a stream stamped at each
+         * write as well as one stamped only at its start). Each write after a pause of the writer
+         * looks at the ring; empty, the next buffer is stamped again with its time, as after an
+         * underflow over PCIe. On time, what the FIFOs still hold ends at that time, and the gate
+         * holds the buffer to it; late, the samples are dropped until the stream is back on time
+         * (see below). */
+        if (isLiteUSB()) {
+            const auto write_now = std::chrono::steady_clock::now();
+            const auto pause = std::max<std::chrono::nanoseconds>(std::chrono::milliseconds(1),
+                std::chrono::nanoseconds(2 * samples_to_ns(_tx_stream.samplerate,
+                    static_cast<long long>(this->getStreamMTU(stream)))));
+            struct m2sdr_stream_stats st;
+            if (_tx_stream.hw_burst_valid && _tx_stream.hw_last_write.time_since_epoch().count() != 0 &&
+                write_now - _tx_stream.hw_last_write > pause &&
+                m2sdr_get_stream_stats(_dev, M2SDR_TX, &st) == M2SDR_ERR_OK && st.ring_level == 0) {
+                _tx_stream.hw_burst_valid     = false;
+                _tx_stream.hw_restamp_on_time = true; /* held by the gate, or dropped as too late */
+            }
+            _tx_stream.hw_last_write = write_now;
+        }
+        /* Ethernet: the check also takes the timed writes that continue the burst. Only the first
+         * buffer of a burst is stamped, the gate lets the others through as they come, and a host
+         * stall longer than the pacing lead empties the TX FIFO: the RFIC airs zeros, and the
+         * samples behind them air late by the stall, for the rest of the burst (measured under CPU
+         * load at 5 MSPS: three stalls, the stream 1.15 ms late, nothing reported). At most one
+         * check per LITEETH_TX_CHECK_PERIOD, each one a register read over the link. */
+        bool eth_check = false;
+#if USE_LITEETH
+        if (isLiteEth() && _tx_stream.hw_next_valid && _tx_stream.hw_burst_valid &&
+            _tx_stream.hw_burst_samples > txCheckMinBurstSamples()) {
+            const long long tolerance_ns = samples_to_ns(_tx_stream.samplerate, 2);
+            const bool continues = !has_time ||
+                std::llabs(timeNs - _tx_stream.hw_next_ns) <= tolerance_ns;
+            const auto check_now = std::chrono::steady_clock::now();
+            if (continues && check_now >= _tx_stream.hw_eth_check_next) {
+                eth_check = true;
+                _tx_stream.hw_eth_check_next = check_now + LITEETH_TX_CHECK_PERIOD;
+            }
+        }
+#endif
+        if (has_time && !eth_check) {
             _tx_stream.hw_next_valid = true;
-        } else if (_tx_stream.hw_next_valid && _tx_stream.hw_burst_valid && usesLibm2sdrStream() &&
-                   _tx_stream.hw_burst_samples > txCheckMinBurstSamples() &&
-                   (++_tx_stream.hw_check_count % 16) == 0) {
+        } else if (eth_check ||
+                   (!has_time && _tx_stream.hw_next_valid && _tx_stream.hw_burst_valid && usesLibm2sdrStream() &&
+                    _tx_stream.hw_burst_samples > txCheckMinBurstSamples() &&
+                    (++_tx_stream.hw_check_count % 16) == 0)) {
             /* Only for a burst that has been streaming for a while (see txCheckMinBurstSamples()): in
              * a short burst (a terminal) the gate holds the first buffer and the queue does not
              * drain at the sample rate, so the estimate below would not hold.
@@ -2344,40 +2637,75 @@ int SoapyLiteXM2SDR::writeStream(
              * (e.g. the stream fell behind while the application waited for its first RX
              * samples): drop samples here until it is back on time. Early: stamp the next buffer
              * again, the gate then holds it. */
-            struct m2sdr_stream_stats st;
-            const long long now_ns = txCheckNowNs();
-            if (now_ns != 0 && m2sdr_get_stream_stats(_dev, M2SDR_TX, &st) == M2SDR_ERR_OK) {
-                const long long mtu = static_cast<long long>(this->getStreamMTU(stream));
-                const long long pending = std::max<long long>(0, st.sw_count - txReaderLiveCount(st.hw_count));
-                const long long fifo_samples = M2SDR_TX_FIFO_BYTES /
-                    static_cast<long long>(_nChannels * _bytesPerComplex);
-                const long long queued_ns = samples_to_ns(_tx_stream.samplerate,
-                    pending * mtu + (pending > 0 ? fifo_samples : 0) +
-                    static_cast<long long>(_tx_stream.remainderOffset));
-                const long long air_next_ns = now_ns + queued_ns;
-                const long long intended_ns = _tx_stream.hw_next_ns -
-                    (_tx_gate_offset_applied_ns - _tx_gate_pipeline_ns);
+            long long estimate_ns = 0;
+            bool have_estimate = false;
+            bool exact = true;       /* the estimate, not a bound of it */
+            bool queue_known = true; /* the estimate counts the whole queue */
+            if (eth_check) {
+                have_estimate = txEthCheckEstimate(estimate_ns, exact);
+            } else {
+                struct m2sdr_stream_stats st;
+                const long long now_ns = txCheckNowNs();
+                if (now_ns != 0 && m2sdr_get_stream_stats(_dev, M2SDR_TX, &st) == M2SDR_ERR_OK) {
+                    const long long mtu = static_cast<long long>(this->getStreamMTU(stream));
+                    const long long pending = std::max<long long>(0, st.sw_count - txReaderLiveCount(st.hw_count));
+                    /* The FIFOs of the gateware are full while the ring holds buffers. USB3: the
+                     * one of the endpoint (host format) and the one of the RFIC (16-bit samples,
+                     * after the 8-bit expansion), as over Ethernet. */
+                    const long long nch = static_cast<long long>(_nChannels);
+                    const long long fifo_samples = isLiteUSB() ?
+                        M2SDR_USB3_TX_FIFO_BYTES / (nch * _bytesPerComplex) + M2SDR_TX_FIFO_BYTES / (nch * 4) :
+                        M2SDR_TX_FIFO_BYTES / (nch * _bytesPerComplex);
+                    const long long queued_ns = samples_to_ns(_tx_stream.samplerate,
+                        pending * mtu + (pending > 0 ? fifo_samples : 0) +
+                        static_cast<long long>(_tx_stream.remainderOffset));
+                    const long long air_next_ns = now_ns + queued_ns;
+                    const long long intended_ns = _tx_stream.hw_next_ns -
+                        (_tx_gate_offset_applied_ns - _tx_gate_pipeline_ns);
+                    estimate_ns = intended_ns - air_next_ns;
+                    queue_known = pending > 0;
+                    /* USB3: the FIFOs are full only once the ring has held their size for a while
+                     * (after a stall, the ring fills again before them): with less, the estimate
+                     * reads late by what they miss, and is not used for a catch-up. A ring run dry
+                     * (a writer slower than the stream) is stamped again, as after a stall. */
+                    if (isLiteUSB()) {
+                        exact = pending * mtu >= fifo_samples;
+                        if (pending == 0) {
+                            _tx_stream.hw_burst_valid     = false;
+                            _tx_stream.hw_restamp_on_time = true;
+                        }
+                    }
+                    have_estimate = true;
+                }
+            }
+            if (have_estimate) {
                 /* Late: drop as soon as it is past the error of the estimate (RX clock jitter, one
                  * buffer of reader count). Early: stamp again only well beyond it, since a stamp
                  * that is actually late would make the gate drop the buffer. */
                 const long long late_tolerance_ns  = 500000;
                 const long long early_tolerance_ns = 500000;
-                const long long estimate_ns = intended_ns - air_next_ns;
+                /* The Ethernet estimate reads the board and the TX FIFO directly: no bias to measure. */
+                const bool with_ref = !eth_check;
                 /* The on-time reference is the bias of the estimate. It is measured only when the stream is
                  * known to be exactly on time: after a stamp that the gate held, i.e. an early one. A stream that
                  * started late (its first stamped buffer reached the gate after its time and was dropped, the
                  * samples behind it airing late) would otherwise make its lateness the reference for good. So,
                  * after an activation: drop samples until the stream is clearly early, stamp the next buffer
                  * (held by the gate to its exact time), and take the reference at the next check. */
-                if (!_tx_stream.hw_check_ref_valid && !_tx_stream.strict_timing) {
+                if (with_ref && !_tx_stream.hw_check_ref_valid && !_tx_stream.strict_timing) {
                     /* Reference from the first check (the stream assumed on time). */
                     const long long plausible_bias_ns = 2000000;
                     if (estimate_ns > -plausible_bias_ns && estimate_ns < plausible_bias_ns) {
                         _tx_stream.hw_check_ref_valid = true;
                         _tx_stream.hw_check_ref_ns    = estimate_ns;
                     }
-                } else if (!_tx_stream.hw_check_ref_valid) {
+                } else if (with_ref && !_tx_stream.hw_check_ref_valid) {
                     const long long calib_early_ns = 300000;
+                    /* USB3: the board time comes from the RX samples (see rxTrackBoardOffset()), which
+                     * reach the host a little after the board produced them: the bias is positive
+                     * there (+60 to +110 us measured from 2.5 to 20 MSPS 2T). A reading after a stamp
+                     * the gate did not hold (late) is negative. */
+                    const long long calib_max_ns = isLiteUSB() ? calib_early_ns : 0;
                     if (_tx_stream.hw_ref_pending) {
                         /* The bias is negative (the estimate counts the queue as airing at once) and small;
                          * anything else means the stamp was not held as expected: calibrate again.
@@ -2388,7 +2716,7 @@ int SoapyLiteXM2SDR::writeStream(
                          * activation: measured with an interrupt every 4 buffers, about 30 catch-ups a
                          * second, each dropping uplink. The stream stays on time meanwhile (the gate held
                          * the stamp). */
-                        if (estimate_ns <= 0 && estimate_ns > -2000000) {
+                        if (estimate_ns <= calib_max_ns && estimate_ns > -2000000) {
                             const int n = static_cast<int>(sizeof(_tx_stream.hw_ref_samples) /
                                                            sizeof(_tx_stream.hw_ref_samples[0]));
                             _tx_stream.hw_ref_samples[_tx_stream.hw_ref_nsamples++] = estimate_ns;
@@ -2424,7 +2752,7 @@ int SoapyLiteXM2SDR::writeStream(
                 }
                 /* Without a reference yet (far off, e.g. at start-up), the estimate itself. */
                 const long long drift_ns = estimate_ns -
-                    (_tx_stream.hw_check_ref_valid ? _tx_stream.hw_check_ref_ns : 0);
+                    (with_ref && _tx_stream.hw_check_ref_valid ? _tx_stream.hw_check_ref_ns : 0);
                 /* Once late, catch up past on time, to slightly early: the next buffer is then
                  * stamped and the gate holds it to its exact time. Stopping as soon as the drift is
                  * within the tolerance would leave the stream up to late_tolerance_ns late for the
@@ -2441,15 +2769,17 @@ int SoapyLiteXM2SDR::writeStream(
                  * corrected too: late by a catch-up, early by a stamp (the gate holds it). */
                 const long long strict_tolerance_ns = 100000;
                 const int strict_checks = 4;
-                bool late  = drift_ns < -late_tolerance_ns;
+                /* A bound (Ethernet, little in the FIFO) never reads late. */
+                bool late  = exact && drift_ns < -late_tolerance_ns;
                 bool early = drift_ns > early_tolerance_ns;
-                if (_tx_stream.strict_timing && !_tx_stream.hw_catchup && _tx_stream.hw_check_ref_valid) {
-                    _tx_stream.hw_late_checks  = (drift_ns < -strict_tolerance_ns) ? _tx_stream.hw_late_checks + 1 : 0;
+                if (_tx_stream.strict_timing && !_tx_stream.hw_catchup &&
+                    (!with_ref || _tx_stream.hw_check_ref_valid)) {
+                    _tx_stream.hw_late_checks  = (exact && drift_ns < -strict_tolerance_ns) ? _tx_stream.hw_late_checks + 1 : 0;
                     _tx_stream.hw_early_checks = (drift_ns >  strict_tolerance_ns) ? _tx_stream.hw_early_checks + 1 : 0;
                     late  = late  || _tx_stream.hw_late_checks  >= strict_checks;
                     early = early || _tx_stream.hw_early_checks >= strict_checks;
                 }
-                if (late || (_tx_stream.hw_catchup && drift_ns < catchup_early_ns)) {
+                if (late || (_tx_stream.hw_catchup && exact && drift_ns < catchup_early_ns)) {
                     _tx_stream.hw_late_checks = 0;
                     _tx_stream.hw_early_checks = 0;
                     _tx_stream.hw_catchup = true;
@@ -2459,6 +2789,7 @@ int SoapyLiteXM2SDR::writeStream(
                      * burst before each check, and a 15 ms catch-up would take about a second). */
                     _tx_stream.hw_burst_samples += static_cast<long long>(returnedElems);
                     _tx_stream.hw_check_count = 15; /* check again at the next write */
+                    _tx_stream.hw_eth_check_next = {};
                     _tx_stream.time_error = true;
                     _tx_stream.status_time_ns = _tx_stream.hw_next_ns;
                     return static_cast<int>(returnedElems);
@@ -2472,7 +2803,7 @@ int SoapyLiteXM2SDR::writeStream(
                 /* With an empty ring the estimate leaves the TX FIFO out and reads early by its size,
                  * whatever the stream does: a base station then stamped its stream again at every
                  * check, for as long as the ring stayed empty. No correction on that reading. */
-                if (early && (pending > 0 || _tx_stream.strict_timing)) {
+                if (early && (queue_known || _tx_stream.strict_timing)) {
                     _tx_stream.hw_early_checks = 0;
                     _tx_stream.hw_burst_valid = false;
                     _tx_stream.hw_restamp_on_time = true; /* early: the gate holds the stamp */
@@ -2492,7 +2823,8 @@ int SoapyLiteXM2SDR::writeStream(
                 continues = (timeNs >= expected_ns - tolerance_ns) && (timeNs <= expected_ns + tolerance_ns);
             }
             if (!continues) {
-                const long long now_ns = txCheckNowNs();
+                bool rx_lag = false;
+                const long long now_ns = txCheckNowNs(&rx_lag);
                 /* now_ns is the end of the last RX buffer the host read; an application pipelines its TX behind
                  * it (srsUE: rx time + 3 ms, written by the worker of a slot read ~2.5 slots earlier, so ~0.5 ms
                  * ahead of it). A new burst starts on an empty ring: two buffers of lead let the gate get it. */
@@ -2506,14 +2838,12 @@ int SoapyLiteXM2SDR::writeStream(
                  * and their uplink then misses its receive windows.
                  * now_ns lags the board time by the delivery of the RX buffers (0.6 to 1 ms measured at
                  * 11.52 MSPS): a lead of two buffers against it can already be late. When the call is
-                 * close, read the board clock: one register access, at a burst start only. */
-                if (!too_late && !_tx_stream.strict_timing && now_ns != 0 && timeNs < now_ns + 3 * min_lead_ns) {
-                    try {
-                        const long long board_ns = this->getHardwareTime("") -
-                            _rx_stream.grid_offset_ns.load(std::memory_order_relaxed);
-                        too_late = (timeNs < board_ns + min_lead_ns);
-                    } catch (const std::exception &) {
-                    }
+                 * close, read the board clock (see txBoardTimeNs()). */
+                if (!too_late && rx_lag && !_tx_stream.strict_timing && timeNs < now_ns + 3 * min_lead_ns) {
+                    const long long board_ns = txBoardTimeNs();
+                    if (board_ns != 0)
+                        too_late = (timeNs < board_ns -
+                            _rx_stream.grid_offset_ns.load(std::memory_order_relaxed) + min_lead_ns);
                 }
                 if (too_late) {
                     _tx_stream.hw_burst_valid = false;

@@ -112,8 +112,8 @@ optional.
 | `bypass_init` | `0`, `1` | `1`: open without initialising the clock generator and the RFIC |
 | `eth_mode` | `udp`, `vrt` | Ethernet RX stream: raw UDP, or VRT (refused, see below) |
 | `vrt_port` | port | UDP port of the VRT stream, 4991 by default |
-| `tx_pacing` | `rate`, `none` | Ethernet TX pacing by the sample rate |
-| `rx_dma_header` | `1`, `0` | Use the RX timestamp headers over PCIe |
+| `tx_pacing` | `rate`, `none` | Ethernet TX pacing: by the sample rate, or by the transmit times in the hardware timed TX mode |
+| `rx_dma_header` | `1`, `0` | Use the RX timestamp headers |
 | `timed_tx` | `auto`, `hardware`, `software`, `off` | Timed TX mode |
 | `tx_offset` | ns | Timed TX latency compensation |
 | `rx_offset` | ns | RX timestamp compensation |
@@ -195,10 +195,12 @@ The board time is the hardware time of the SoapySDR device, in nanoseconds. An a
 reads it with `getHardwareTime()` and sets it with `setHardwareTime()`. The time sources are
 `internal` and, on a bitstream with Ethernet PTP, `ptp`.
 
-RX buffers come with the board time of their first sample. Over PCIe and USB3 the driver reads
-it from the header of each buffer. Over Ethernet it needs `eth_mode=vrt`, and so software built
-against the `csr.h` of the VRT build; otherwise Ethernet RX has no hardware timestamps. Without hardware
-timestamps the driver counts samples from the time read when the stream starts.
+RX buffers come with the board time of their first sample. The driver reads it from the header
+of each buffer, over PCIe, USB3 and the raw UDP stream of Ethernet; with `eth_mode=vrt` it reads
+it from the VRT packets. Over Ethernet the header also frames the stream: the driver aligns its
+buffers on the frames of the FPGA, so the time stays exact through lost datagrams. With
+`rx_dma_header=0` there are no hardware timestamps, and the driver counts samples from the time
+read when the stream starts.
 
 ### Timed TX {#fw-timed-tx}
 
@@ -216,7 +218,28 @@ two ways to honour the time, selected by `timed_tx`.
 In the hardware mode the timestamp is the time on air, on the 10 ns step of the board time. A
 buffer that arrives after its time is dropped whole and reported as `SOAPY_SDR_UNDERFLOW` by
 `readStreamStatus()`. Writes without a time are sent at once, so continuous streaming is
-unchanged. The hardware mode is available over PCIe.
+unchanged. The hardware mode is available over PCIe, and over USB3 and Ethernet (raw UDP) on a
+bitstream with the capability bit of the link (`usb3_tx_header`, `eth_tx_header`).
+
+Over Ethernet the gate holds a buffer in the TX FIFO of the gateware, and UDP has no flow
+control: a buffer sent too early would overflow the FIFO. With `tx_pacing=rate` the driver sends
+a buffer a lead before its transmit time at the earliest, half of the FIFO at the stream rate
+and 5 ms at most. The application may write further ahead; the write then waits. The FIFO
+then holds this lead only. In a stream, only the first buffer of a burst carries a time and the
+gate lets the next ones through: a host that stops writing for longer than the lead, under load
+for example, lets the FIFO empty, the RFIC sends zeros meanwhile, and the samples behind them
+would go out late by the stop. On a bitstream with `eth_tx_status`, the driver reads the level of
+the FIFO every 20 ms and, as over PCIe, drops samples until the stream is back on time, then
+stamps the next buffer: the stream stays within 0.5 ms of its time, 0.1 ms with
+`tx_strict_timing=1`. A buffer without a time follows the last timed one. The buffers of the driver are the frames of the FPGA
+on this link, 1022 samples in 2T2R and SC16.
+
+Over USB3 the transfers have flow control: the TX queue is the ring of the driver and the FIFOs
+of the gateware, about 20 ms at 5 MSPS in 2T2R. A host that stops writing for longer than that
+lets the ring run dry, and USB3 reports no underflow: the driver finds the ring empty at the next
+write and stamps the next buffer with its time, as after an underflow over PCIe. The samples
+whose time has passed are dropped, and the stream goes on at its times. The drift check of PCIe
+runs too, with the board time taken from the RX stream when one runs.
 
 In the software mode, a write that is later than the margin `tx_late_margin_ns` returns
 `SOAPY_SDR_TIME_ERROR`. Two more arguments tune this mode: `tx_lead_buffers` schedules the
