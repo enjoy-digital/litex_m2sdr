@@ -2110,6 +2110,39 @@ void SoapyLiteXM2SDR::setSampleMode() {
 static constexpr double M2SDR_TX_PIPELINE_CYCLES_1T1R = 43.0;
 static constexpr double M2SDR_TX_PIPELINE_CYCLES_2T2R = 38.0;
 
+/* TX gating (tx_gating=1): the samples reach the PHY through a delay of this many PHY words
+ * (gateware: AD9361RFIC.add_txnrx_auto(delay_samples)), so that TX turns on before they air. A
+ * PHY word is one sample period in 2T2R (a sample of each channel) and two in 1T1R (two samples of
+ * the channel): 256 or 512 sample periods (measured). It adds to the TX latency while gating is
+ * on. */
+static constexpr double M2SDR_TXNRX_DELAY_WORDS = 256.0;
+
+/* Gate offset for the sample rate, with the gating delay while gating is on. */
+void SoapyLiteXM2SDR::applyTxGateOffset(double rate)
+{
+    if (!_tx_dma_header_supported || !_tx_gate_link_supported || rate <= 0.0)
+        return;
+    const double gating_cycles = _tx_gating_on ?
+        M2SDR_TXNRX_DELAY_WORDS * ((_nChannels >= 2) ? 1.0 : 2.0) : 0.0;
+    const double cycles = ((_nChannels >= 2) ? M2SDR_TX_PIPELINE_CYCLES_2T2R
+                                             : M2SDR_TX_PIPELINE_CYCLES_1T1R) + gating_cycles;
+    const long long pipeline_ns = (long long)(cycles * 1e9 / rate + 0.5);
+    /* An explicit tx_offset is the whole offset, calibrated in the configuration in use: with
+     * gating, it includes the gating delay. */
+    const long long tx_offset_ns = (_tx_offset_ns < 0) ? pipeline_ns : _tx_offset_ns;
+    int rc = m2sdr_set_tx_offset(_dev, (uint64_t)tx_offset_ns);
+    if (rc != 0) {
+        SoapySDR::logf(SOAPY_SDR_WARNING, "m2sdr_set_tx_offset(%lld ns) failed: %s",
+            tx_offset_ns, m2sdr_strerror(rc));
+        return;
+    }
+    _tx_gate_offset_applied_ns = tx_offset_ns;
+    _tx_gate_pipeline_ns = pipeline_ns;
+    SoapySDR::logf(SOAPY_SDR_INFO, "timed-TX gate offset = %lld ns (%s) at %.3f MSPS",
+        tx_offset_ns, _tx_offset_ns < 0 ?
+            (_tx_gating_on ? "auto, with the TX gating delay" : "auto") : "explicit", rate / 1e6);
+}
+
 void SoapyLiteXM2SDR::setSampleRate(
     const int direction,
     const size_t channel,
@@ -2352,26 +2385,9 @@ void SoapyLiteXM2SDR::setSampleRate(
      * at X. Gated on the header module being present (probed at construction) so the gate CSR is
      * never written on a bitstream that lacks it. Auto (_tx_offset_ns < 0) derives the offset from
      * the deterministic gate+DMA pipeline latency (M2SDR_TX_PIPELINE_CYCLES) scaled to the active
-     * rate; an explicit tx_offset device arg overrides. */
-    if (sample_rate_applied && _tx_dma_header_supported && _tx_gate_link_supported && rate > 0.0) {
-        long long tx_offset_ns = _tx_offset_ns;
-        const double cycles = (_nChannels >= 2) ? M2SDR_TX_PIPELINE_CYCLES_2T2R
-                                                : M2SDR_TX_PIPELINE_CYCLES_1T1R;
-        const long long pipeline_ns = (long long)(cycles * 1e9 / rate + 0.5);
-        if (tx_offset_ns < 0)
-            tx_offset_ns = pipeline_ns;
-        int rc = m2sdr_set_tx_offset(_dev, (uint64_t)tx_offset_ns);
-        if (rc == 0) {
-            _tx_gate_offset_applied_ns = tx_offset_ns;
-            _tx_gate_pipeline_ns = pipeline_ns;
-        }
-        if (rc != 0)
-            SoapySDR::logf(SOAPY_SDR_WARNING, "m2sdr_set_tx_offset(%lld ns) failed: %s",
-                tx_offset_ns, m2sdr_strerror(rc));
-        else
-            SoapySDR::logf(SOAPY_SDR_INFO, "timed-TX gate offset = %lld ns (%s) at %.3f MSPS",
-                tx_offset_ns, _tx_offset_ns < 0 ? "auto" : "explicit", rate / 1e6);
-    }
+     * rate; an explicit tx_offset device arg overrides. See applyTxGateOffset(). */
+    if (sample_rate_applied)
+        applyTxGateOffset(rate);
 #if USE_LITEETH
     timeout.throw_if_timed_out();
 #endif
@@ -3317,6 +3333,9 @@ void SoapyLiteXM2SDR::setTxGating(bool enable)
         ad9361_set_en_state_machine_mode(ad9361_phy, ENSM_MODE_FDD);
         litex_m2sdr_writel(_dev, CSR_AD9361_TXNRX_CONTROL_ADDR, 0);
     }
+    /* The gating delay adds to the TX latency while gating is on. */
+    if (_sampleRateHwApplied)
+        applyTxGateOffset(static_cast<double>(_sampleRateHw));
 #else
     (void)enable;
 #endif
