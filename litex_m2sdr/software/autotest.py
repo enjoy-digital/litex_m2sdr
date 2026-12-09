@@ -21,14 +21,14 @@ VCC_MARGIN       =   10 # %.
 FPGA_PCIE_VENDOR_ID          = "0x10ee"
 FPGA_PCIE_DEVICE_IDS         = ["0x7021", "0x7022", "0x7024"]
 FPGA_PCIE_SPEED_NOMINAL      = ["5.0 GT/s PCIe", "5 GT/s"]
-FPGA_PCIE_LINK_WIDTH_NOMINAL = {"m2" : "4", "baseboard" : "1"}
+FPGA_PCIE_LINK_WIDTH_NOMINAL = {"m2" : 4, "baseboard" : 1} # Lanes, when not reported by the gateware.
 
 # AD9361 Constants.
 AD9361_PRODUCT_ID = "000a"
 
 # DMA Loopback Test Constants.
 DMA_LOOPBACK_TEST_DURATION   = 3                              # Seconds.
-DMA_LOOPBACK_SPEED_THRESHOLD = {"m2" : 10, "baseboard" : 2.5} # Gbps.
+DMA_LOOPBACK_SPEED_THRESHOLD = 2.5                            # Gbps per PCIe lane.
 DMA_LOOPBACK_WARMUP_SAMPLES  = 2
 DMA_LOOPBACK_MIN_SAMPLES     = 4
 DMA_LOOPBACK_MAX_RETRIES     = 1
@@ -96,16 +96,22 @@ def get_board_variant():
             return variant
     return None
 
+def get_pcie_lanes():
+    # PCIe lanes of the loaded gateware (a m2 board can run a x1, x2 or x4 bitstream).
+    result = subprocess.run("cd user && ./m2sdr_util info", shell=True, capture_output=True, text=True)
+    match  = re.search(r"PCIe Lanes\s*:\s*x(\d+)", result.stdout)
+    if match:
+        return int(match.group(1))
+    return FPGA_PCIE_LINK_WIDTH_NOMINAL[get_board_variant()]
+
 def verify_pcie_speed(device_id):
     try:
         device_path = f"/sys/bus/pci/devices/0000:{device_id}"
         current_link_speed = subprocess.check_output(f"cat {device_path}/current_link_speed", shell=True).decode().strip()
         current_link_width = subprocess.check_output(f"cat {device_path}/current_link_width", shell=True).decode().strip()
 
-        board_variant = get_board_variant()
-
         speed_check = (current_link_speed in FPGA_PCIE_SPEED_NOMINAL)
-        width_check = (current_link_width in FPGA_PCIE_LINK_WIDTH_NOMINAL[board_variant])
+        width_check = (int(current_link_width) == get_pcie_lanes())
 
         return current_link_speed, current_link_width, speed_check and width_check
     except:
@@ -204,8 +210,9 @@ def m2sdr_util_info_autotest():
 
     errors = 0
 
-    # Print Board Variant.
+    # Print Board Variant and PCIe Lanes of the gateware.
     print(f"\tBoard Variant: \t\t\t[{ANSI_COLOR_BLUE}{board_variant}{ANSI_COLOR_RESET}]")
+    print(f"\tGateware PCIe Lanes: \t\t[{ANSI_COLOR_BLUE}x{get_pcie_lanes()}{ANSI_COLOR_RESET}]")
 
     # Print FPGA DNA/Temperature and AD9361 Temperature.
     print(f"\tFPGA DNA: \t\t\t[{ANSI_COLOR_BLUE}{fpga_dna}{ANSI_COLOR_RESET}]")
@@ -285,11 +292,10 @@ def m2sdr_rf_autotest():
 def m2sdr_dma_loopback_autotest():
     print("M2SDR DMA Loopback Test...")
 
-    board_variant = get_board_variant()
     cmd = f"cd user && ./m2sdr_util dma-test -t {DMA_LOOPBACK_TEST_DURATION}"
     return run_dma_test_with_retries(
         command        = cmd,
-        speed_threshold= DMA_LOOPBACK_SPEED_THRESHOLD[board_variant],
+        speed_threshold= DMA_LOOPBACK_SPEED_THRESHOLD * get_pcie_lanes(),
         warmup_samples = DMA_LOOPBACK_WARMUP_SAMPLES,
         min_samples    = DMA_LOOPBACK_MIN_SAMPLES,
         max_retries    = DMA_LOOPBACK_MAX_RETRIES,
