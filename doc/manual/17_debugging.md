@@ -620,7 +620,9 @@ image supports. Both images must be built first.
 
 `litex_m2sdr/software/autotest.py` is the board check of a PCIe board: PCIe device and link
 speed, `m2sdr_util info` with the supply voltages, oscillator test, RF initialisation, DMA
-loopback and RFIC loopback. Each step can be disabled with a `--disable-*` option.
+loopback and RFIC loopback. The expected link width and the DMA loopback threshold follow the
+PCIe lanes of the loaded bitstream, so only these lanes are checked. Each step can be disabled
+with a `--disable-*` option.
 
 ## Tests {#debug-tests}
 
