@@ -1119,6 +1119,15 @@ class BaseSoC(SoCMini):
                 wb_slave_region = SoCRegion(origin=0x0004_0000, size=0x0004_0000, cached=False),
             )
 
+            # WR Fabric.
+            # ----------
+            # No NIC here:: nothing to sent, but always accept traffic
+            # to drain trafic (required due to backpressure).
+            self.comb += [
+                wr.source.ready.eq(1),
+                wr.sink.valid.eq(0),
+            ]
+
             # Clk10M Generator.
             # -----------------
             self.syncout_pll = syncout_pll = S7MMCM(speedgrade=-2)
