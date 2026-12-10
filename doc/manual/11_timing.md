@@ -724,6 +724,12 @@ memory, with either boot. External RAM and boot from flash are not supported yet
 The build helper selects the firmware of the processor and builds it with the `acorn` firmware
 target when it is missing. `--wr-firmware` gives another image; for an embedded boot in
 integrated memory the matching `.bin` file must be next to the `.bram` file.
+`SKIP_WRPC_SW_CHECKOUT=1` keeps the `wrpc-sw` clone of LiteX-WR-NIC as it is (for example with
+local changes) instead of checking out the pinned commit; a first build without it is required
+(see the LiteX-WR-NIC README).
+
+`SKIP_WR_CORES_CHECK=1` keeps the local `wr-cores` tree as it is (for example with local
+changes) instead of checking its revision against the pinned commit.
 
 ### Dependency {#timing-wr-dependency}
 
