@@ -33,6 +33,7 @@ class Capability(LiteXModule):
         usb3_enabled=False, usb3_sfp=0, usb3_tx_header=False,
         # Stream.
         stream_counters=False, eth_tx_header=False, eth_tx_status=False,
+        eth_rdma=False, eth_rdma_tx_rc=False,
         # RFIC TX gating.
         txnrx_auto=False,
         # TX losses.
@@ -83,6 +84,10 @@ class Capability(LiteXModule):
                 description="TX gating of the RFIC on the TXNRX pin (ad9361 txnrx_control, header tx_lead)."),
             CSRField("tx_loss_counters", size=1, offset=16, reset=int(tx_loss_counters),
                 description="TX losses before the gate are counted: header tx_resyncs, Ethernet MAC receive errors (eth_tx_status)."),
+            CSRField("eth_rdma", size=1, offset=17, reset=int(eth_rdma),
+                description="Ethernet sample streams over RDMA (RoCEv2 SEND messages, eth_rdma) are present."),
+            CSRField("eth_rdma_tx_rc", size=1, offset=18, reset=int(eth_rdma_tx_rc),
+                description="RDMA TX stream of the host on a Reliable Connection queue pair (else Unreliable Connection)."),
             # Reserved bits for future features.
         ], description="Hardware feature presence bitfield.")
 

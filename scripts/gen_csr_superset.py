@@ -44,6 +44,12 @@ REFERENCE_BUILDS = [
     ("baseboard Ethernet",      "litex_m2sdr.py", dict(variant="baseboard", with_pcie=False, with_eth=True)),
     ("baseboard Ethernet PTP",  "litex_m2sdr.py", dict(variant="baseboard", with_pcie=False, with_eth=True, with_eth_ptp=True)),
 ]
+# RDMA needs the RoCEv2 streamer of LiteEth: with an older LiteEth its registers are kept from the
+# committed header.
+if importlib.util.find_spec("liteeth.frontend.rocev2") is not None:
+    REFERENCE_BUILDS += [
+        ("baseboard Ethernet RDMA", "litex_m2sdr.py", dict(variant="baseboard", with_pcie=False, with_eth=True, with_eth_rdma=True)),
+    ]
 
 # Blocks whose layout depends on the FPGA family (board fpga_family): the superset keeps the
 # 7-Series layout. The host does not use the pcie_phy registers (link speed/width from the
