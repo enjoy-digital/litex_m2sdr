@@ -21,6 +21,9 @@
 #include "liblitepcie.h"
 #include "etherbone.h"
 #include "liteeth_udp.h"
+#ifdef USE_LITEETH_RDMA
+#include "liteeth_rdma.h"
+#endif
 #ifdef USE_LITEUSB
 #include "liteusb.h"
 #endif
@@ -61,6 +64,14 @@ struct m2sdr_dev {
     int liteeth_rx_config_valid;
     int liteeth_rx_timeout_recovery_armed;
     int liteeth_rx_timeout_recovery_disabled;
+    /* RDMA (RoCEv2) streams, in place of the UDP ones (M2SDR_FEATURE_ETH_RDMA). */
+    int rdma_requested;              /* m2sdr_liteeth_set_rdma(): 1 on, -1 off, 0 M2SDR_ETH_RDMA. */
+    int rdma_inited;
+    int rdma_tx_started;             /* The FPGA has the queue pair of the TX stream. */
+    uint64_t rdma_rx_short;          /* Messages that are not a whole buffer: dropped. */
+#ifdef USE_LITEETH_RDMA
+    struct liteeth_rdma_ctrl rdma;
+#endif
 
 #ifdef USE_LITEUSB
     struct liteusb_connection *usb;

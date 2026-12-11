@@ -93,6 +93,8 @@ On Debian/Ubuntu:
 sudo apt install pkg-config libsndfile1-dev libsamplerate0-dev libsdl2-dev libgl1-mesa-dev libpng-dev
 ~~~~
 
+The RDMA (RoCEv2) streams of the Ethernet boards and `m2sdr_rdma_test` additionally require libibverbs (`libibverbs-dev`, with `rdma-core` at run time); `make RDMA=0` builds without them.
+
 Populate the pinned `cimgui` submodule from the repository root with:
 ~~~~
 git submodule update --init --recursive litex_m2sdr/software/user/third_party/cimgui
@@ -730,6 +732,32 @@ Example usage:
 ~~~~
 ./m2sdr_gpio --device-num 0 --enable --source csr --output-data 0x2 --output-enable 0x3
 ~~~~
+
+---
+
+### m2sdr_rdma_test
+Checks the RDMA (RoCEv2) sample streams of an Ethernet board built with `--with-eth-rdma`, from a host with an RDMA adapter on the link to the board. Built when libibverbs is found (`make RDMA=0` leaves it out, with the RDMA streams of `libm2sdr`).
+
+**Usage**:
+~~~~
+m2sdr_rdma_test [options] loopback|rx
+~~~~
+
+**Options**:
+- `-i, --ip ADDR`, `-p, --port PORT`: Etherbone address and port of the board
+- `-t, --time SECONDS`
+- `-r, --rate MBPS`: TX rate of `loopback` (default: not paced, on a Reliable Connection TX stream)
+- `-s, --size BYTES`: TX message size of `loopback`
+- `-u, --unreliable`: TX on an Unreliable Connection queue pair
+
+Example usage:
+~~~~
+./m2sdr_rdma_test -i 192.168.1.50 -t 20 loopback    # Counter through the stream loopback of the FPGA
+./m2sdr_rdma_test -i 192.168.1.50 -t 20 rx          # RX stream of the RFIC (configure it with m2sdr_rf)
+M2SDR_ETH_RDMA=1 ./m2sdr_record --device eth:192.168.1.50 rx.bin   # The other tools, over RDMA
+~~~~
+
+See the Host links and Software chapters of the manual (`doc/manual/10_host_links.md`, `doc/manual/13_software.md`).
 
 ---
 

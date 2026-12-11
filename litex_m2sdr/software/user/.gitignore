@@ -13,3 +13,4 @@
 /.build-flags-*
 /m2sdr_revision.h
 /imgui.ini
+/m2sdr_rdma_test

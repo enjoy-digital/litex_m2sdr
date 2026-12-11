@@ -12,6 +12,7 @@
 /*----------*/
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -356,6 +357,303 @@ int m2sdr_liteeth_get_local_ip(struct m2sdr_dev *dev, uint32_t *local_ip)
     return m2sdr_liteeth_get_local_ip_for_route(dev->eth_ip, dev->eth_port, local_ip);
 }
 
+
+/* RDMA (RoCEv2) streams */
+
+/* The board has no connection manager: its queue pair numbers and first packet sequence numbers
+ * are these, the ones of the host are given to it through registers. */
+#define M2SDR_LITEETH_RDMA_BOARD_QPN     0x000100
+#define M2SDR_LITEETH_RDMA_BUFFER_COUNT  256
+#define M2SDR_LITEETH_RDMA_DRAIN_MS      1000
+
+#if defined(USE_LITEETH_RDMA) && defined(CSR_ETH_RDMA_CONTROL_ADDR)
+#define M2SDR_LITEETH_RDMA 1
+#endif
+
+int m2sdr_liteeth_set_rdma(struct m2sdr_dev *dev, bool enable)
+{
+    if (!dev)
+        return M2SDR_ERR_INVAL;
+    if (dev->transport != M2SDR_TRANSPORT_LITEETH)
+        return M2SDR_ERR_UNSUPPORTED;
+#ifdef M2SDR_LITEETH_RDMA
+    if (dev->rx_configured || dev->tx_configured)
+        return M2SDR_ERR_STATE;
+    dev->rdma_requested = enable ? 1 : -1;
+    return M2SDR_ERR_OK;
+#else
+    dev->rdma_requested = -1;
+    return enable ? M2SDR_ERR_UNSUPPORTED : M2SDR_ERR_OK;
+#endif
+}
+
+#ifdef M2SDR_LITEETH_RDMA
+
+static int64_t m2sdr_liteeth_rdma_now_ms(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int m2sdr_liteeth_rdma_wanted(const struct m2sdr_dev *dev)
+{
+    const char *env;
+
+    if (dev->rdma_requested)
+        return dev->rdma_requested > 0;
+    env = getenv("M2SDR_ETH_RDMA");
+    return env && atoi(env) > 0;
+}
+
+static int m2sdr_liteeth_rdma_control(struct m2sdr_dev *dev, unsigned offset, int enable)
+{
+    uint32_t control = 0;
+
+    if (m2sdr_reg_read(dev, CSR_ETH_RDMA_CONTROL_ADDR, &control) != 0)
+        return M2SDR_ERR_IO;
+    if (enable)
+        control |= 1u << offset;
+    else
+        control &= ~(1u << offset);
+    if (m2sdr_reg_write(dev, CSR_ETH_RDMA_CONTROL_ADDR, control) != 0)
+        return M2SDR_ERR_IO;
+    return M2SDR_ERR_OK;
+}
+
+static int m2sdr_liteeth_rdma_tx_reliable(const struct m2sdr_dev *dev)
+{
+    return dev->rdma_inited && dev->rdma.cfg.tx_reliable;
+}
+
+/* Queue pairs of both streams, like the UDP socket: the first stream configured opens them. */
+static int m2sdr_liteeth_rdma_open(struct m2sdr_dev *dev, size_t buffer_bytes, unsigned num_buffers)
+{
+    struct m2sdr_capabilities  caps;
+    struct liteeth_rdma_config cfg;
+    uint32_t pmtu = 0;
+
+    if (dev->rdma_inited)
+        return liteeth_rdma_buffer_size(&dev->rdma) == buffer_bytes ? M2SDR_ERR_OK : M2SDR_ERR_INVAL;
+
+    if (m2sdr_get_capabilities(dev, &caps) != M2SDR_ERR_OK)
+        return M2SDR_ERR_IO;
+    if (!(caps.features & M2SDR_FEATURE_ETH_RDMA)) {
+        fprintf(stderr, "m2sdr: RDMA streams asked, but the gateware has none (--with-eth-rdma).\n");
+        return M2SDR_ERR_UNSUPPORTED;
+    }
+    /* The board sends one message per frame of the stream: a buffer is one frame. */
+    if (buffer_bytes != DMA_BUFFER_SIZE) {
+        fprintf(stderr, "m2sdr: RDMA streams need buffers of %d bytes, header included (%zu asked).\n",
+            DMA_BUFFER_SIZE, buffer_bytes);
+        return M2SDR_ERR_INVAL;
+    }
+#ifdef CSR_ETH_RDMA_PMTU_ADDR
+    if (m2sdr_reg_read(dev, CSR_ETH_RDMA_PMTU_ADDR, &pmtu) != 0)
+        return M2SDR_ERR_IO;
+#endif
+    if (pmtu == 0)
+        pmtu = 1024;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.remote_ip    = dev->eth_ip;
+    cfg.rx_enable    = 1;
+    cfg.tx_enable    = 1;
+    cfg.tx_reliable  = (caps.features & M2SDR_FEATURE_ETH_RDMA_TX_RC) != 0;
+    cfg.path_mtu     = pmtu;
+    cfg.buffer_size  = buffer_bytes;
+    cfg.buffer_count = num_buffers ? num_buffers : M2SDR_LITEETH_RDMA_BUFFER_COUNT;
+    cfg.remote_qpn   = M2SDR_LITEETH_RDMA_BOARD_QPN;
+    if (m2sdr_reg_write(dev, CSR_ETH_RDMA_CONTROL_ADDR, 0) != 0)
+        return M2SDR_ERR_IO;
+    if (liteeth_rdma_init(&dev->rdma, &cfg) < 0)
+        return M2SDR_ERR_IO;
+    dev->rdma_inited     = 1;
+    dev->rdma_tx_started = 0;
+    dev->rdma_rx_short   = 0;
+    return M2SDR_ERR_OK;
+}
+
+/* RX stream: the board sends to the RX queue pair of the host, from its first sequence number
+ * (loaded while the stream is disabled). */
+static int m2sdr_liteeth_rdma_rx_start(struct m2sdr_dev *dev)
+{
+    if (m2sdr_reg_write(dev, CSR_ETH_RDMA_IP_ADDRESS_ADDR, liteeth_rdma_local_ip(&dev->rdma)) != 0 ||
+        m2sdr_reg_write(dev, CSR_ETH_RDMA_TX_DEST_QP_ADDR, liteeth_rdma_rx_qpn(&dev->rdma)) != 0 ||
+        m2sdr_reg_write(dev, CSR_ETH_RDMA_TX_PSN_ADDR, 0) != 0)
+        return M2SDR_ERR_IO;
+    return m2sdr_liteeth_rdma_control(dev, CSR_ETH_RDMA_CONTROL_TX_ENABLE_OFFSET, 1);
+}
+
+static int m2sdr_liteeth_rdma_rx_stop(struct m2sdr_dev *dev)
+{
+    return m2sdr_liteeth_rdma_control(dev, CSR_ETH_RDMA_CONTROL_TX_ENABLE_OFFSET, 0);
+}
+
+/* TX stream: the queue pair of the board is started once and stays so until the streams are
+ * released, to keep its sequence numbers in step with the ones of the host through a
+ * deactivation. */
+static int m2sdr_liteeth_rdma_tx_start(struct m2sdr_dev *dev)
+{
+    int rc;
+
+    if (dev->rdma_tx_started)
+        return M2SDR_ERR_OK;
+    if (m2sdr_reg_write(dev, CSR_ETH_RDMA_IP_ADDRESS_ADDR, liteeth_rdma_local_ip(&dev->rdma)) != 0 ||
+        m2sdr_reg_write(dev, CSR_ETH_RDMA_RX_QP_ADDR, M2SDR_LITEETH_RDMA_BOARD_QPN) != 0 ||
+        m2sdr_reg_write(dev, CSR_ETH_RDMA_RX_DEST_QP_ADDR, liteeth_rdma_tx_qpn(&dev->rdma)) != 0 ||
+        m2sdr_reg_write(dev, CSR_ETH_RDMA_RX_PSN_ADDR, 0) != 0)
+        return M2SDR_ERR_IO;
+    rc = m2sdr_liteeth_rdma_control(dev, CSR_ETH_RDMA_CONTROL_RX_ENABLE_OFFSET, 1);
+    if (rc == M2SDR_ERR_OK)
+        dev->rdma_tx_started = 1;
+    return rc;
+}
+
+/* Waits for the buffers given to the adapter to be sent (Reliable Connection: acknowledged). */
+static void m2sdr_liteeth_rdma_tx_drain(struct m2sdr_dev *dev)
+{
+    int64_t deadline;
+
+    if (!dev->rdma_inited)
+        return;
+    deadline = m2sdr_liteeth_rdma_now_ms() + M2SDR_LITEETH_RDMA_DRAIN_MS;
+    while (!dev->rdma.tx_failed && liteeth_rdma_write_outstanding(&dev->rdma) &&
+           m2sdr_liteeth_rdma_now_ms() < deadline)
+        liteeth_rdma_process(&dev->rdma, 1);
+}
+
+static void m2sdr_liteeth_rdma_close(struct m2sdr_dev *dev)
+{
+    if (!dev->rdma_inited)
+        return;
+    (void)m2sdr_reg_write(dev, CSR_ETH_RDMA_CONTROL_ADDR, 0);
+    liteeth_rdma_cleanup(&dev->rdma);
+    dev->rdma_inited     = 0;
+    dev->rdma_tx_started = 0;
+}
+
+static int m2sdr_liteeth_rdma_wait_rx_buffer(struct m2sdr_dev *dev, unsigned timeout_ms, uint8_t **buf)
+{
+    int64_t deadline = m2sdr_liteeth_rdma_now_ms() + timeout_ms;
+
+    liteeth_rdma_process(&dev->rdma, 0);
+    for (;;) {
+        int64_t left;
+
+        *buf = liteeth_rdma_next_read_buffer(&dev->rdma);
+        if (*buf) {
+            if (liteeth_rdma_read_length(&dev->rdma) == liteeth_rdma_buffer_size(&dev->rdma))
+                return M2SDR_ERR_OK;
+            dev->rdma_rx_short++; /* Not a whole frame (stream stopped inside one). */
+            continue;
+        }
+        /* The wait also ends on the completions of the TX stream: until the deadline. */
+        left = deadline - m2sdr_liteeth_rdma_now_ms();
+        if (left <= 0)
+            return M2SDR_ERR_TIMEOUT;
+        liteeth_rdma_process(&dev->rdma, (int)left);
+    }
+}
+
+static void m2sdr_liteeth_rdma_flush_rx(struct m2sdr_dev *dev)
+{
+    do {
+        liteeth_rdma_process(&dev->rdma, 0);
+    } while (liteeth_rdma_next_read_buffer(&dev->rdma));
+}
+
+static uint8_t *m2sdr_liteeth_rdma_next_write_buffer(struct m2sdr_dev *dev)
+{
+    int64_t  deadline = m2sdr_liteeth_rdma_now_ms() + (dev->tx_timeout_ms ? dev->tx_timeout_ms : 1000);
+    uint8_t *buf;
+
+    /* All the buffers are with the adapter: it waits for the board (Reliable Connection). */
+    while (!(buf = liteeth_rdma_next_write_buffer(&dev->rdma)) && !dev->rdma.tx_failed) {
+        int64_t left = deadline - m2sdr_liteeth_rdma_now_ms();
+
+        if (left <= 0)
+            break;
+        liteeth_rdma_process(&dev->rdma, (int)left);
+    }
+    return buf;
+}
+
+static int m2sdr_liteeth_rdma_stream_stats(struct m2sdr_dev *dev,
+                                           enum m2sdr_direction direction,
+                                           struct m2sdr_stream_stats *stats)
+{
+    stats->transport      = M2SDR_TRANSPORT_KIND_LITEETH;
+    stats->direction      = direction;
+    stats->buffer_size    = liteeth_rdma_buffer_size(&dev->rdma);
+    stats->buffer_count   = liteeth_rdma_buffer_count(&dev->rdma);
+    stats->rx_buffers     = dev->rdma.rx_buffers;
+    stats->tx_buffers     = dev->rdma.tx_buffers;
+    stats->rx_recv_errors = dev->rdma.rx_errors + dev->rdma_rx_short;
+    stats->tx_send_errors = dev->rdma.tx_errors;
+    m2sdr_loss_counters_stats(dev, direction, stats);
+    return M2SDR_ERR_OK;
+}
+
+#else /* M2SDR_LITEETH_RDMA */
+
+static int m2sdr_liteeth_rdma_wanted(const struct m2sdr_dev *dev)
+{
+    const char *env = getenv("M2SDR_ETH_RDMA");
+
+    return dev->rdma_requested == 0 && env && atoi(env) > 0;
+}
+
+static int m2sdr_liteeth_rdma_open(struct m2sdr_dev *dev, size_t buffer_bytes, unsigned num_buffers)
+{
+    (void)dev; (void)buffer_bytes; (void)num_buffers;
+    fprintf(stderr, "m2sdr: RDMA streams asked, but the library is built without them (libibverbs).\n");
+    return M2SDR_ERR_UNSUPPORTED;
+}
+
+static int      m2sdr_liteeth_rdma_tx_reliable(const struct m2sdr_dev *dev) { (void)dev; return 0; }
+static int      m2sdr_liteeth_rdma_rx_start(struct m2sdr_dev *dev) { (void)dev; return M2SDR_ERR_UNSUPPORTED; }
+static int      m2sdr_liteeth_rdma_rx_stop(struct m2sdr_dev *dev) { (void)dev; return M2SDR_ERR_OK; }
+static int      m2sdr_liteeth_rdma_tx_start(struct m2sdr_dev *dev) { (void)dev; return M2SDR_ERR_UNSUPPORTED; }
+static void     m2sdr_liteeth_rdma_tx_drain(struct m2sdr_dev *dev) { (void)dev; }
+static void     m2sdr_liteeth_rdma_close(struct m2sdr_dev *dev) { (void)dev; }
+static void     m2sdr_liteeth_rdma_flush_rx(struct m2sdr_dev *dev) { (void)dev; }
+static uint8_t *m2sdr_liteeth_rdma_next_write_buffer(struct m2sdr_dev *dev) { (void)dev; return NULL; }
+
+static int m2sdr_liteeth_rdma_wait_rx_buffer(struct m2sdr_dev *dev, unsigned timeout_ms, uint8_t **buf)
+{
+    (void)dev; (void)timeout_ms; (void)buf;
+    return M2SDR_ERR_UNSUPPORTED;
+}
+
+static int m2sdr_liteeth_rdma_stream_stats(struct m2sdr_dev *dev,
+                                           enum m2sdr_direction direction,
+                                           struct m2sdr_stream_stats *stats)
+{
+    (void)dev; (void)direction; (void)stats;
+    return M2SDR_ERR_UNSUPPORTED;
+}
+
+#endif /* M2SDR_LITEETH_RDMA */
+
+/* Stream buffers of the Ethernet link: UDP socket, or RDMA queue pairs. */
+
+static void m2sdr_liteeth_flush_rx(struct m2sdr_dev *dev)
+{
+    if (dev->rdma_inited)
+        m2sdr_liteeth_rdma_flush_rx(dev);
+    else if (dev->udp_inited)
+        liteeth_udp_flush_rx(&dev->udp);
+}
+
+static uint8_t *m2sdr_liteeth_next_write_buffer(struct m2sdr_dev *dev)
+{
+    if (dev->rdma_inited)
+        return m2sdr_liteeth_rdma_next_write_buffer(dev);
+    return liteeth_udp_next_write_buffer(&dev->udp);
+}
+
 int m2sdr_liteeth_rx_stream_prepare(struct m2sdr_dev *dev,
                                     const struct m2sdr_liteeth_rx_stream_config *config)
 {
@@ -431,6 +729,8 @@ int m2sdr_liteeth_rx_stream_activate(struct m2sdr_dev *dev,
          * without this drain keeps them, and the wait changes nothing. */
         if (m2sdr_reg_write(dev, CSR_ETH_RX_STREAMER_ENABLE_ADDR, 0) != 0)
             return M2SDR_ERR_IO;
+        if (dev->rdma_inited && m2sdr_liteeth_rdma_rx_stop(dev) != M2SDR_ERR_OK)
+            return M2SDR_ERR_IO;
 #ifdef M2SDR_CSR_ETH_RX_MODE_ADDR
         if (m2sdr_reg_write(dev, M2SDR_CSR_ETH_RX_MODE_ADDR, 1) != 0)
             return M2SDR_ERR_IO;
@@ -438,8 +738,14 @@ int m2sdr_liteeth_rx_stream_activate(struct m2sdr_dev *dev,
         if (m2sdr_reg_write(dev, CSR_CROSSBAR_DEMUX_SEL_ADDR, 1) != 0)
             return M2SDR_ERR_IO;
         usleep(M2SDR_LITEETH_RX_START_DRAIN_US);
-        if (m2sdr_reg_write(dev, CSR_ETH_RX_STREAMER_ENABLE_ADDR, 1) != 0)
+        if (dev->rdma_inited) {
+            /* RDMA in place of the UDP streamer, on the same stream. */
+            rc = m2sdr_liteeth_rdma_rx_start(dev);
+            if (rc != M2SDR_ERR_OK)
+                return rc;
+        } else if (m2sdr_reg_write(dev, CSR_ETH_RX_STREAMER_ENABLE_ADDR, 1) != 0) {
             return M2SDR_ERR_IO;
+        }
 #else
         return M2SDR_ERR_UNSUPPORTED;
 #endif
@@ -489,6 +795,8 @@ int m2sdr_liteeth_rx_stream_deactivate(struct m2sdr_dev *dev)
 #ifdef CSR_ETH_RX_STREAMER_ENABLE_ADDR
     (void)m2sdr_reg_write(dev, CSR_ETH_RX_STREAMER_ENABLE_ADDR, 0);
 #endif
+    if (dev->rdma_inited)
+        (void)m2sdr_liteeth_rdma_rx_stop(dev);
 #ifdef CSR_VRT_STREAMER_VRT_STREAMER_ENABLE_ADDR
     (void)m2sdr_reg_write(dev, CSR_VRT_STREAMER_VRT_STREAMER_ENABLE_ADDR, 0);
 #endif
@@ -618,10 +926,16 @@ int m2sdr_liteeth_tx_stream_activate(struct m2sdr_dev *dev)
         return M2SDR_ERR_IO;
     if (m2sdr_reg_write(dev, CSR_CROSSBAR_MUX_SEL_ADDR, 1) != 0)
         return M2SDR_ERR_IO;
+    /* RDMA: the messages of the host feed the TX FIFO in place of the UDP datagrams. */
+    if (dev->rdma_inited && m2sdr_liteeth_rdma_tx_start(dev) != M2SDR_ERR_OK)
+        return M2SDR_ERR_IO;
     if (m2sdr_reg_write(dev, CSR_ETH_TX_STREAMER_ENABLE_ADDR, 1) != 0)
         return M2SDR_ERR_IO;
     m2sdr_loss_counters_base(dev, M2SDR_TX);
-    m2sdr_liteeth_tx_flow_start(dev);
+    if (m2sdr_liteeth_rdma_tx_reliable(dev))
+        m2sdr_eth_flow_start(&dev->eth_tx_flow, NULL, 0); /* Paced by the board. */
+    else
+        m2sdr_liteeth_tx_flow_start(dev);
     return M2SDR_ERR_OK;
 #else
     return M2SDR_ERR_UNSUPPORTED;
@@ -635,6 +949,7 @@ int m2sdr_liteeth_tx_stream_deactivate(struct m2sdr_dev *dev)
     if (dev->transport != M2SDR_TRANSPORT_LITEETH)
         return M2SDR_ERR_UNSUPPORTED;
 
+    m2sdr_liteeth_rdma_tx_drain(dev);
     m2sdr_loss_counters_freeze_tx(dev);
 #ifdef CSR_CROSSBAR_MUX_SEL_ADDR
     (void)m2sdr_reg_write(dev, CSR_CROSSBAR_MUX_SEL_ADDR, 0);
@@ -671,6 +986,20 @@ int m2sdr_liteeth_get_udp_stats(struct m2sdr_dev *dev,
         return M2SDR_ERR_INVAL;
     if (dev->transport != M2SDR_TRANSPORT_LITEETH)
         return M2SDR_ERR_UNSUPPORTED;
+#ifdef M2SDR_LITEETH_RDMA
+    if (dev->rdma_inited) {
+        /* RDMA streams: the counters that have a meaning for them. */
+        memset(stats, 0, sizeof(*stats));
+        stats->buffer_size    = liteeth_rdma_buffer_size(&dev->rdma);
+        stats->buffer_count   = liteeth_rdma_buffer_count(&dev->rdma);
+        stats->rx_buffers     = dev->rdma.rx_buffers;
+        stats->rx_recv_errors = dev->rdma.rx_errors + dev->rdma_rx_short;
+        stats->tx_buffers     = dev->rdma.tx_buffers;
+        stats->tx_bytes       = dev->rdma.tx_bytes;
+        stats->tx_send_errors = dev->rdma.tx_errors;
+        return M2SDR_ERR_OK;
+    }
+#endif
     if (!dev->udp_inited)
         return M2SDR_ERR_STATE;
 
@@ -870,6 +1199,26 @@ static int m2sdr_liteusb_stream_stats(struct m2sdr_dev *dev,
 /* Public API */
 /*------------*/
 
+/* Sends the buffer of m2sdr_liteeth_next_write_buffer(). */
+static int m2sdr_liteeth_write_submit(struct m2sdr_dev *dev)
+{
+#ifdef M2SDR_LITEETH_RDMA
+    if (dev->rdma_inited) {
+        if (liteeth_rdma_write_submit(&dev->rdma) < 0)
+            return M2SDR_ERR_IO;
+        liteeth_rdma_process(&dev->rdma, 0);
+        /* Reliable Connection: paced by the board. */
+        if (!dev->rdma.cfg.tx_reliable)
+            m2sdr_eth_flow_wait(&dev->eth_tx_flow, liteeth_rdma_buffer_size(&dev->rdma));
+        return M2SDR_ERR_OK;
+    }
+#endif
+    if (liteeth_udp_write_submit(&dev->udp) < 0)
+        return M2SDR_ERR_IO;
+    m2sdr_eth_flow_wait(&dev->eth_tx_flow, dev->udp.buf_size);
+    return M2SDR_ERR_OK;
+}
+
 int m2sdr_sync_config(struct m2sdr_dev *dev,
                       enum m2sdr_direction direction,
                       enum m2sdr_format format,
@@ -989,7 +1338,16 @@ int m2sdr_sync_config(struct m2sdr_dev *dev,
         if (dev->udp_inited && liteeth_udp_buffer_size(&dev->udp) != udp_buffer_bytes)
             return M2SDR_ERR_INVAL;
 
-        if (!dev->udp_inited) {
+        if (dev->rdma_inited || (!dev->udp_inited && m2sdr_liteeth_rdma_wanted(dev))) {
+            /* RDMA queue pairs in place of the UDP socket. A buffer is a frame of the board:
+             * the samples of the caller, plus the header when they do not include it. */
+            size_t rdma_buffer_bytes = (size_t)buffer_size * m2sdr_sample_size(format);
+            if (direction == M2SDR_RX ? (dev->rx_header_enable && dev->rx_strip_header) : dev->tx_header_enable)
+                rdma_buffer_bytes += M2SDR_DMA_HEADER_SIZE;
+            rc = m2sdr_liteeth_rdma_open(dev, rdma_buffer_bytes, num_buffers);
+            if (rc != M2SDR_ERR_OK)
+                return rc;
+        } else if (!dev->udp_inited) {
             if (liteeth_udp_init(&dev->udp,
                                  NULL, listen_port,
                                  dev->eth_ip, listen_port,
@@ -1008,16 +1366,18 @@ int m2sdr_sync_config(struct m2sdr_dev *dev,
         if (eth_rx_needs_activate) {
             /* The board sends to the port the socket got: the default one, or a free one
              * when another board or another program already receives on it. */
-            eth_rx_config.udp_port = liteeth_udp_listen_port(&dev->udp);
+            if (dev->udp_inited)
+                eth_rx_config.udp_port = liteeth_udp_listen_port(&dev->udp);
             rc = m2sdr_liteeth_rx_stream_prepare(dev, &eth_rx_config);
             if (rc != M2SDR_ERR_OK)
                 return rc;
 
             /* With the RX header, the frames start with its sync word: buffers aligned on it,
              * whatever the datagram the reception starts on and through lost datagrams. */
-            liteeth_udp_set_rx_frame_sync(&dev->udp, dev->rx_header_enable,
-                                          M2SDR_DMA_HEADER_SYNC_WORD);
-            liteeth_udp_flush_rx(&dev->udp);
+            if (dev->udp_inited)
+                liteeth_udp_set_rx_frame_sync(&dev->udp, dev->rx_header_enable,
+                                              M2SDR_DMA_HEADER_SYNC_WORD);
+            m2sdr_liteeth_flush_rx(dev);
             rc = m2sdr_liteeth_rx_stream_activate(dev, &eth_rx_config);
             if (rc != M2SDR_ERR_OK)
                 return rc;
@@ -1158,6 +1518,13 @@ int m2sdr_stream_get_info(struct m2sdr_dev *dev,
             info->buffer_stride = dev->udp.buf_size;
             info->buffer_base = direction == M2SDR_RX ? (void *)dev->udp.buf_rd : (void *)dev->udp.buf_wr;
         }
+#ifdef M2SDR_LITEETH_RDMA
+        if (dev->rdma_inited) {
+            info->buffer_count  = liteeth_rdma_buffer_count(&dev->rdma);
+            info->buffer_stride = liteeth_rdma_buffer_size(&dev->rdma);
+            info->buffer_base   = direction == M2SDR_RX ? (void *)dev->rdma.buf_rd : (void *)dev->rdma.buf_wr;
+        }
+#endif
         return M2SDR_ERR_OK;
     }
 
@@ -1246,6 +1613,8 @@ static int m2sdr_liteeth_stream_stats(struct m2sdr_dev *dev,
 {
     struct m2sdr_liteeth_udp_stats udp;
 
+    if (dev->rdma_inited)
+        return m2sdr_liteeth_rdma_stream_stats(dev, direction, stats);
     if (!dev->udp_inited)
         return M2SDR_ERR_STATE;
 
@@ -1463,6 +1832,8 @@ int m2sdr_stream_release(struct m2sdr_dev *dev, enum m2sdr_direction direction)
             liteeth_udp_cleanup(&dev->udp);
             dev->udp_inited = 0;
         }
+        if (!dev->rx_configured && !dev->tx_configured)
+            m2sdr_liteeth_rdma_close(dev);
         return M2SDR_ERR_OK;
     }
 
@@ -1498,6 +1869,7 @@ void m2sdr_stream_cleanup(struct m2sdr_dev *dev)
             (void)m2sdr_liteeth_rx_stream_deactivate(dev);
         if (dev->tx_configured)
             (void)m2sdr_liteeth_tx_stream_deactivate(dev);
+        m2sdr_liteeth_rdma_close(dev);
         dev->liteeth_rx_config_valid = 0;
         dev->liteeth_rx_timeout_recovery_armed = 0;
     }
@@ -1817,6 +2189,8 @@ static int m2sdr_liteeth_wait_rx_buffer(struct m2sdr_dev *dev,
 {
     if (!dev || !buf)
         return M2SDR_ERR_INVAL;
+    if (dev->rdma_inited)
+        return m2sdr_liteeth_rdma_wait_rx_buffer(dev, timeout_ms, buf);
 
     liteeth_udp_process(&dev->udp, timeout_ms);
     *buf = liteeth_udp_next_read_buffer(&dev->udp);
@@ -1976,7 +2350,7 @@ int m2sdr_sync_rx_flush(struct m2sdr_dev *dev)
         return M2SDR_ERR_OK;
 #ifdef USE_LITEETH
     } else if (dev->transport == M2SDR_TRANSPORT_LITEETH) {
-        liteeth_udp_flush_rx(&dev->udp);
+        m2sdr_liteeth_flush_rx(dev);
         return M2SDR_ERR_OK;
 #endif
 #ifdef USE_LITEUSB
@@ -2058,7 +2432,7 @@ int m2sdr_sync_tx(struct m2sdr_dev *dev,
                 m2sdr_pcie_dma_update_tx_submit(dev);
             }
         } else if (dev->transport == M2SDR_TRANSPORT_LITEETH) {
-            uint8_t *buf = liteeth_udp_next_write_buffer(&dev->udp);
+            uint8_t *buf = m2sdr_liteeth_next_write_buffer(dev);
             if (!buf)
                 return M2SDR_ERR_TIMEOUT;
             unsigned to_copy = dev->tx_buffer_size * sample_sz;
@@ -2077,9 +2451,8 @@ int m2sdr_sync_tx(struct m2sdr_dev *dev,
                 to_copy = total_bytes - copied;
             memcpy(buf + payload_off, (const uint8_t *)samples + copied, to_copy);
             copied += to_copy;
-            if (liteeth_udp_write_submit(&dev->udp) < 0)
+            if (m2sdr_liteeth_write_submit(dev) != M2SDR_ERR_OK)
                 return M2SDR_ERR_IO;
-            m2sdr_eth_flow_wait(&dev->eth_tx_flow, dev->udp.buf_size);
 #ifdef USE_LITEUSB
         } else if (dev->transport == M2SDR_TRANSPORT_LITEUSB) {
             unsigned wait_ms = timeout_ms ? timeout_ms : dev->tx_timeout_ms;
@@ -2241,7 +2614,7 @@ static int m2sdr_get_buffer_common(struct m2sdr_dev *dev,
                 return rc;
             *buffer = buf + payload_off;
         } else {
-            uint8_t *buf = liteeth_udp_next_write_buffer(&dev->udp);
+            uint8_t *buf = m2sdr_liteeth_next_write_buffer(dev);
             if (!buf)
                 return M2SDR_ERR_TIMEOUT;
             *buffer = buf + payload_off;
@@ -2323,10 +2696,7 @@ int m2sdr_submit_buffer(struct m2sdr_dev *dev,
         return M2SDR_ERR_OK;
     }
     if (dev->transport == M2SDR_TRANSPORT_LITEETH) {
-        if (liteeth_udp_write_submit(&dev->udp) < 0)
-            return M2SDR_ERR_IO;
-        m2sdr_eth_flow_wait(&dev->eth_tx_flow, dev->udp.buf_size);
-        return M2SDR_ERR_OK;
+        return m2sdr_liteeth_write_submit(dev);
     }
 #ifdef USE_LITEUSB
     if (dev->transport == M2SDR_TRANSPORT_LITEUSB) {
