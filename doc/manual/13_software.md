@@ -148,7 +148,8 @@ directly.
 - `liblitepcie` comes from LitePCIe. It opens the DMA rings of the kernel driver and provides
   the read, write and zero-copy buffer functions (`litepcie_dma.c`, `litepcie_helpers.c`).
 - `libliteeth` talks to the Ethernet gateware. It reads and writes registers with Etherbone
-  (`etherbone.c`) and sends and receives the sample stream over UDP (`liteeth_udp.c`).
+  (`etherbone.c`) and sends and receives the sample stream over UDP (`liteeth_udp.c`), or
+  through an RDMA adapter (`liteeth_rdma.c`).
 - `libliteusb` talks to the USB3 gateware through libusb. It reads and writes registers with
   control transfers (`liteusb.c`) and exchanges the sample streams over the two Bulk endpoints
   (`liteusb_stream.c`).
@@ -202,6 +203,48 @@ echo 64 | sudo tee /sys/module/usbcore/parameters/usbfs_memory_mb
 
 The older functions that take a raw handle, `m2sdr_readl()` and `m2sdr_writel()`, accept the
 handle of a USB3 device as they accept a PCIe or an Ethernet one.
+
+### RDMA helper {#sw-rdma}
+
+The RDMA streams of an Ethernet board are optional too. The `Makefile` of the utilities builds
+them when pkg-config finds libibverbs, and `make RDMA=0` leaves them out. The SoapySDR driver
+then links libibverbs as well (`ENABLE_LITEETH_RDMA`).
+
+```sh
+sudo apt install libibverbs-dev rdma-core
+```
+
+An application asks for RDMA before it opens its streams, with `m2sdr_liteeth_set_rdma()` or
+with `M2SDR_ETH_RDMA=1` in the environment; the default is raw UDP. The stream calls do not
+change. The device is still opened with its `eth:` identifier, and the registers stay on
+Etherbone.
+
+```sh
+M2SDR_ETH_RDMA=1 m2sdr_record --device eth:192.168.1.50 rx.bin
+```
+
+The request fails with an unsupported error when the gateware has no RDMA streamer (capability
+bit `eth_rdma`), when the library was built without libibverbs, or when no RDMA adapter of the
+host has an address on the network of the board.
+
+| Item | Value |
+|--------------------------|-------------------------------------------------------------------|
+| Adapter | The RoCEv2 device that holds the IP address the host uses to reach the board |
+| Buffers | 8192 bytes, header included: one RX frame, one TX buffer |
+| Rings | 256 buffers per direction, registered once with the adapter |
+| RX queue pair | Unreliable Connection |
+| TX queue pair | Reliable Connection, or Unreliable Connection when the gateware asks for it |
+| Events | Polled in the read and write calls: the helper has no thread |
+
+On a Reliable Connection the adapter holds the writer back on the TX FIFO of the board, so the
+flow control of the UDP streams is not used and `m2sdr_play` needs no sample rate.
+`m2sdr_liteeth_get_udp_stats()` gives the buffer counts of the RDMA streams while they are
+selected.
+
+The helper is `liteeth_rdma.c`, in `libliteeth`. `m2sdr_rdma_test` uses it without the library,
+to check a link: `loopback` sends a counter through the stream loopback of the FPGA and checks
+what comes back, and `rx` measures the RX stream of the RFIC. The gateware side is in
+[RDMA streams](#links-eth-rdma).
 
 The AD9361 configuration code in `user/ad9361/` is adapted from the Analog Devices driver. It
 is linked inside the library, with its symbols bound locally, so that it does not collide with
@@ -489,6 +532,7 @@ The other utilities, the library and the SoapySDR driver are built in every case
 |------------------------------|-----------------------------------------------------------------|
 | `m2sdr_fm_tx`, `m2sdr_fm_rx` | libsndfile, libsamplerate |
 | `m2sdr_check` | SDL2, OpenGL, the `cimgui` submodule |
+| `m2sdr_rdma_test` | libibverbs ([RDMA helper](#sw-rdma)) |
 | `m2sdr_scan` | SDL2, OpenGL, libpng, the `cimgui` submodule |
 | The window of `m2sdr_analyzer` | SDL2, OpenGL, the `cimgui` submodule |
 
@@ -1774,6 +1818,7 @@ suit normal use.
 | `M2SDR_OC_RX_DELAY` | RX delay of the data port, wide bandwidth |
 | `M2SDR_OC_TX_DELAY` | TX delay of the data port, wide bandwidth |
 | `LITEXM2SDR_ETH_IPS` | Ethernet addresses probed by the SoapySDR driver |
+| `M2SDR_ETH_RDMA` | `1` selects the RDMA streams of an Ethernet board, `0` the raw UDP ones |
 
 The `M2SDR_OC_` variables are tuning and diagnostic controls of the wide bandwidth
 configuration, which is Experimental; see [Wide bandwidth](#flow-wide-bandwidth).

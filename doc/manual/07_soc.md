@@ -211,6 +211,7 @@ the locations 0 to 41, 43 and 57 to 59.
 | 19       | `sata_core`        | 40       | `clk10_discipline`  |
 | 20       | `si5351`           | 41       | `ptp_clk10_discipline` |
 |          |                    | 43       | `eth_tx_status`     |
+|          |                    | 44       | `eth_rdma`          |
 |          |                    | 57-59    | `pcie_dma1` to `pcie_dma3` |
 
 The extra DMA channels (`--pcie-dmas`) have fixed locations: `pcie_dma1` starts at `0x1c800` in

@@ -1072,12 +1072,28 @@
       "reset": 1,
       "size": 1,
       "values": []
+     },
+     {
+      "description": "Ethernet sample streams over RDMA (RoCEv2 SEND messages, eth_rdma) are present.",
+      "name": "eth_rdma",
+      "offset": 17,
+      "reset": 0,
+      "size": 1,
+      "values": []
+     },
+     {
+      "description": "RDMA TX stream of the host on a Reliable Connection queue pair (else Unreliable Connection).",
+      "name": "eth_rdma_tx_rc",
+      "offset": 18,
+      "reset": 0,
+      "size": 1,
+      "values": []
      }
     ],
     "name": "features",
     "offset": 4,
     "reset": null,
-    "size": 17
+    "size": 19
    },
    {
     "access": "ro",

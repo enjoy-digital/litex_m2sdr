@@ -16,6 +16,7 @@ The values are given in the units of their measurement.
 | RF to SATA recording | 232.94 MiB/s sustained, in real time | [SATA storage](#perf-sata) |
 | USB3 sample stream | 368.6 MB/s in full duplex, 440 MB/s for RX alone | [USB3 host link](#perf-usb3) |
 | Ethernet sample stream, 1000BASE-X | 116 MB/s in full duplex | [Ethernet host link](#perf-eth) |
+| The same over RDMA | 112 MB/s in full duplex without pacing, 115.2 MB/s for RX alone | [RDMA streams](#perf-eth-rdma) |
 
 The sample rate is the statement of `README.md`, and the TX offset is recorded in
 `litex_m2sdr/software/soapysdr/README.md`. The latency floor and the SATA figures were measured
@@ -225,6 +226,68 @@ this link.
   its writer is paced on that reader.
 - The figures are those of one board, one module and one host.
 
+### RDMA streams {#perf-eth-rdma}
+
+Measured by the maintainers, 2026-12-11, on a board in the LiteX Acorn Baseboard Mini, with a
+passive direct attach cable from the SFP 0 cage to a ConnectX-4 Lx adapter (1000BASE-X). The
+bitstream is the Ethernet one with `--with-eth-rdma`: Reliable Connection TX, path MTU of
+1024 bytes. The host is a Core i7-7700K with Linux 6.8, and the programs are the utilities of
+the repository with `M2SDR_ETH_RDMA=1` ([RDMA helper](#sw-rdma)).
+
+The writer is never paced and the socket buffers of the host do not matter: the TX FIFO of the
+board holds the adapter back ([RDMA streams](#links-eth-rdma)).
+
+**Full duplex, digital loopback of the RFIC.** `m2sdr_util ad9361-loopback-test` sends a
+pattern and checks every sample that comes back. Each run lasts 20 s, with the first 4 s
+ignored.
+
+| Channels | Format | Sample rate | Stream | Result |
+|------------|----------|-----------------------------|-------------------|------------------------------|
+| 2T2R | SC16 | 1.92, 5, 7.68, 10, 12.5 MSPS | 15.4 to 100 MB/s | Pass |
+| 2T2R | SC16 | 14 MSPS | 112 MB/s | Pass, also over 120 s |
+| 2T2R | SC16 | 14.4, 14.5 MSPS | 115.2, 116 MB/s | Fail: above the link |
+
+Over UDP, on the same host, the same test passes at 1.92 MSPS and underflows the RFIC from
+5 MSPS: its writer follows its reader ([Notes on the runs](#perf-eth-notes)).
+
+**Full duplex, stream loopback of the FPGA.** Without the RFIC the stream runs at the rate of
+the link.
+
+| Test | Runs | Stream | Result |
+|----------------------------------------------|--------------|--------------------------|-----------------------------|
+| `m2sdr_rdma_test` `loopback` | 4 of 20 s | 114.6 MB/s per direction | Pass, 2.29 GB checked per run |
+| `m2sdr_util` `fpga-loopback-test` | 1 of 60 s | 114.6 MB/s per direction | Pass, 6.88 GB checked |
+
+**RX alone.** `m2sdr_record --enable-header` records 1 GB, and the sync word and the board time
+of each of the 125000 frames are checked.
+
+| Channels | Format | Sample rate | Stream | Result |
+|------------|--------|--------------------|-------------------|------------------------------|
+| 2T2R | SC16 | 14, 14.4 MSPS | 112, 115.2 MB/s | Pass |
+| 2T2R | SC8 | 28, 28.8 MSPS | 112, 115.2 MB/s | Pass |
+| 1T1R | SC16 | 28 MSPS | 112 MB/s | Pass |
+| 1T1R | SC8 | 56, 57.6 MSPS | 112, 115.2 MB/s | Pass |
+
+The link carries 115.7 MB/s of samples in packets of 1024 bytes. In full duplex the
+acknowledgements of the board take a part of it, which leaves 114.6 MB/s.
+
+**Host processor.** The loopback of the FPGA through `m2sdr_util`, with the generation and the
+check of the pattern, takes 16 % of one core at 114.6 MB/s per direction over RDMA. Over UDP the
+same test reaches 69 MB/s and takes 38 % of one core.
+
+Notes on the runs:
+
+- The gain over UDP on this board is not the rate, which the link bounds: it is a TX stream
+  without pacing and without loss, and less work for the host.
+- A frame damaged on the link is lost for the RX stream, as with UDP. The adapter counted such
+  frames in other runs of the session, most of them with the FPGA above 81 °C and both streams
+  through the RFIC, and those runs failed. The runs of the tables had none, with the FPGA between
+  76 and 83 °C: the board needs airflow for these rates on this link.
+- The Unreliable Connection TX mode (`--eth-rdma-tx-mode=uc`) was run with a paced writer
+  through the stream loopback of the FPGA: 10 s at 100 MB/s and at 112 MB/s pass.
+  `m2sdr_util fpga-loopback-test` does not complete in this mode: it stalls at its start.
+- The figures are those of one board, one cable, one adapter and one host.
+
 ## SATA storage {#perf-sata}
 
 This section is the record of the SATA validation on the LiteX Acorn Baseboard Mini with an SSD
@@ -401,7 +464,15 @@ measurement noise, sometimes slower, so the two variants were not kept.
 
 ## Resources {#perf-resources}
 
-No utilisation figure is published yet. The public statement is that the base design uses
-a fraction of the XC7A200T and leaves room for user processing (`README.md`). The utilisation of
-a build is in the Vivado reports of its build directory
+No utilisation figure is published yet for the whole design. The public statement is that the
+base design uses a fraction of the XC7A200T and leaves room for user processing (`README.md`).
+The utilisation of a build is in the Vivado reports of its build directory
 ([The build flow](#build-flow)).
+
+The RDMA streams add about 1600 LUTs and 1200 registers to the Ethernet build of the baseboard
+(1000BASE-X, figures after placement):
+
+| Build | LUTs | Registers | Block RAM tiles |
+|-----------------------------------|--------|-----------|-----------------|
+| `--with-eth` | 10629 | 11053 | 102 |
+| With `--with-eth-rdma` | 12262 | 12237 | 104 |

@@ -5,6 +5,7 @@
   "--with-eth-ptp",
   "--with-eth-ptp-rfic-clock",
   "--with-eth-vrt",
+  "--with-eth-rdma",
   "--with-sata"
  ],
  "banks": {
@@ -847,12 +848,28 @@
       "reset": 1,
       "size": 1,
       "values": []
+     },
+     {
+      "description": "Ethernet sample streams over RDMA (RoCEv2 SEND messages, eth_rdma) are present.",
+      "name": "eth_rdma",
+      "offset": 17,
+      "reset": 1,
+      "size": 1,
+      "values": []
+     },
+     {
+      "description": "RDMA TX stream of the host on a Reliable Connection queue pair (else Unreliable Connection).",
+      "name": "eth_rdma_tx_rc",
+      "offset": 18,
+      "reset": 1,
+      "size": 1,
+      "values": []
      }
     ],
     "name": "features",
     "offset": 4,
     "reset": null,
-    "size": 17
+    "size": 19
    },
    {
     "access": "ro",
@@ -1638,6 +1655,142 @@
     "offset": 4,
     "reset": null,
     "size": 32
+   }
+  ],
+  "eth_rdma": [
+   {
+    "access": "rw",
+    "description": "",
+    "fields": [
+     {
+      "description": "Enable the TX packets.",
+      "name": "tx_enable",
+      "offset": 0,
+      "reset": 0,
+      "size": 1,
+      "values": []
+     },
+     {
+      "description": "Enable the RX packets.",
+      "name": "rx_enable",
+      "offset": 1,
+      "reset": 0,
+      "size": 1,
+      "values": []
+     }
+    ],
+    "name": "control",
+    "offset": 0,
+    "reset": 0,
+    "size": 2
+   },
+   {
+    "access": "rw",
+    "description": "IP address of the host.",
+    "fields": [],
+    "name": "ip_address",
+    "offset": 4,
+    "reset": 0,
+    "size": 32
+   },
+   {
+    "access": "rw",
+    "description": "TX: queue pair number of the host.",
+    "fields": [],
+    "name": "tx_dest_qp",
+    "offset": 8,
+    "reset": 0,
+    "size": 24
+   },
+   {
+    "access": "rw",
+    "description": "TX: first packet sequence number (loaded while disabled).",
+    "fields": [],
+    "name": "tx_psn",
+    "offset": 12,
+    "reset": 0,
+    "size": 24
+   },
+   {
+    "access": "rw",
+    "description": "RX: queue pair number of the core.",
+    "fields": [],
+    "name": "rx_qp",
+    "offset": 16,
+    "reset": 0,
+    "size": 24
+   },
+   {
+    "access": "rw",
+    "description": "RX: queue pair number of the host, for the ACKs (Reliable Connection).",
+    "fields": [],
+    "name": "rx_dest_qp",
+    "offset": 20,
+    "reset": 0,
+    "size": 24
+   },
+   {
+    "access": "rw",
+    "description": "RX: first packet sequence number expected (Reliable Connection, loaded while disabled).",
+    "fields": [],
+    "name": "rx_psn",
+    "offset": 24,
+    "reset": 0,
+    "size": 24
+   },
+   {
+    "access": "rw",
+    "description": "RX: RNR NAK timer code (Reliable Connection).",
+    "fields": [],
+    "name": "rx_rnr_timer",
+    "offset": 28,
+    "reset": 1,
+    "size": 5
+   },
+   {
+    "access": "ro",
+    "description": "TX: packets sent.",
+    "fields": [],
+    "name": "tx_packets",
+    "offset": 32,
+    "reset": null,
+    "size": 32
+   },
+   {
+    "access": "ro",
+    "description": "RX: packets taken.",
+    "fields": [],
+    "name": "rx_packets",
+    "offset": 36,
+    "reset": null,
+    "size": 32
+   },
+   {
+    "access": "ro",
+    "description": "RX: packets dropped, out of sequence.",
+    "fields": [],
+    "name": "rx_psn_errors",
+    "offset": 40,
+    "reset": null,
+    "size": 32
+   },
+   {
+    "access": "ro",
+    "description": "RX: packets dropped, no room (Reliable Connection: RNR NAK).",
+    "fields": [],
+    "name": "rx_no_room",
+    "offset": 44,
+    "reset": null,
+    "size": 32
+   },
+   {
+    "access": "ro",
+    "description": "Path MTU: payload bytes of the packets (build parameter).",
+    "fields": [],
+    "name": "pmtu",
+    "offset": 48,
+    "reset": null,
+    "size": 16
    }
   ],
   "eth_rx_streamer": [
