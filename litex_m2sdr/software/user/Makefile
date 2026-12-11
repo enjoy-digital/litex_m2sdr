@@ -41,6 +41,19 @@ else
   TRANSPORT_LIBS   :=
 endif
 
+# RDMA (RoCEv2) sample streams of the Ethernet boards: built when libibverbs is available
+# (rdma-core, package libibverbs-dev), RDMA=0 disables them.
+HAVE_IBVERBS := $(shell pkg-config --exists libibverbs 2>/dev/null && echo 1 || echo 0)
+RDMA ?= $(HAVE_IBVERBS)
+ifeq ($(RDMA),1)
+  ifneq ($(HAVE_IBVERBS),1)
+    $(error RDMA=1 requires libibverbs (pkg-config libibverbs, package rdma-core/libibverbs-dev))
+  endif
+  RDMA_LIBS        := $(shell pkg-config --libs libibverbs)
+  TRANSPORT_CFLAGS += -DUSE_LITEETH_RDMA $(shell pkg-config --cflags libibverbs)
+  TRANSPORT_LIBS   += $(RDMA_LIBS)
+endif
+
 CFLAGS  = -O3 -Wall -g -I. -I../kernel -Ilibliteeth -Iliblitepcie -Ilibliteusb -Ilibm2sdr -Iad9361 -I$(SCAN_UI_DIR) -I$(THIRD_PARTY_DIR) -MMD -fPIC
 CFLAGS += $(TRANSPORT_CFLAGS)
 CFLAGS += $(EXTRA_CFLAGS)
@@ -65,7 +78,7 @@ LDFLAGS += $(SANITIZER_FLAGS)
 LINK_CFLAGS := $(filter-out -MMD,$(CFLAGS))
 LINK_CXXFLAGS := $(filter-out -MMD,$(CXXFLAGS))
 BUILD_FLAGS_FILE := .build-flags
-BUILD_FLAGS_CONTENT := BUILD_FLAGS_SCHEMA=2\nINTERFACE=$(INTERFACE)\nLITEUSB=$(LITEUSB)\nCFLAGS=$(CFLAGS)\nCXXFLAGS=$(CXXFLAGS)\nLDFLAGS=$(LDFLAGS)
+BUILD_FLAGS_CONTENT := BUILD_FLAGS_SCHEMA=2\nINTERFACE=$(INTERFACE)\nLITEUSB=$(LITEUSB)\nRDMA=$(RDMA)\nCFLAGS=$(CFLAGS)\nCXXFLAGS=$(CXXFLAGS)\nLDFLAGS=$(LDFLAGS)
 CC      = $(CROSS_COMPILE)gcc
 CXX     = $(CROSS_COMPILE)g++
 AR      = ar
@@ -73,7 +86,7 @@ AR      = ar
 FORCE:
 .PHONY: FORCE all core-tools core-tests examples test-libm2sdr test-sigmf test-sigmf-smoke test-sigmf-cli test-sata-cli test-sata-hostio test-host-queue test-analyzer test-analyzer-spectrum test-fm clean install install_dev check analyze-libm2sdr
 
-ALL_BINARIES := m2sdr_util m2sdr_rf m2sdr_gpio m2sdr_play m2sdr_record m2sdr_sigmf m2sdr_sata \
+ALL_BINARIES := m2sdr_util m2sdr_rf m2sdr_gpio m2sdr_rdma_test m2sdr_play m2sdr_record m2sdr_sigmf m2sdr_sata \
                 m2sdr_gen m2sdr_fm_tx m2sdr_fm_rx m2sdr_check m2sdr_scan m2sdr_cal m2sdr_analyzer
 
 # Which core binaries to build per interface.
@@ -84,6 +97,10 @@ else ifneq ($(filter $(INTERFACE),USE_RUNTIME USE_LITEPCIE),)
 endif
 
 BINARIES := $(CORE_BINARIES)
+
+ifeq ($(RDMA),1)
+  BINARIES += m2sdr_rdma_test
+endif
 
 ifeq ($(and $(filter 1,$(HAVE_SNDFILE)),$(filter 1,$(HAVE_SAMPLERATE))),1)
   BINARIES += m2sdr_fm_tx m2sdr_fm_rx
@@ -191,6 +208,9 @@ LITEUSB_OBJS = \
 	libliteusb/liteusb.o \
 	libliteusb/liteusb_stream.o
 LIBM2SDR_OBJS += libm2sdr/m2sdr_hal_liteusb.o $(LITEUSB_OBJS)
+endif
+ifeq ($(RDMA),1)
+LIBM2SDR_OBJS += libliteeth/liteeth_rdma.o
 endif
 
 M2SDR_IMGUI_SRCS := \
@@ -501,6 +521,9 @@ m2sdr_sigmf: $(LIBM2SDR_STATIC) m2sdr_sigmf.o
 
 m2sdr_gpio: $(LIBM2SDR_STATIC) m2sdr_gpio.o
 	$(CC) $(LINK_CFLAGS) $(LDFLAGS) -o $@ m2sdr_gpio.o $(M2SDR_LINK_LIBS)
+
+m2sdr_rdma_test: $(LIBM2SDR_STATIC) m2sdr_rdma_test.o
+	$(CC) $(LINK_CFLAGS) $(LDFLAGS) -o $@ m2sdr_rdma_test.o $(M2SDR_LINK_LIBS)
 
 m2sdr_sata: $(LIBM2SDR_STATIC) m2sdr_sata.o
 	$(CC) $(LINK_CFLAGS) $(LDFLAGS) -o $@ m2sdr_sata.o $(M2SDR_LINK_LIBS)

@@ -81,6 +81,9 @@ On the `baseboard` variant, `--pcie-lanes=2` or `4` is refused with an error.
 | `--eth-ptp-igmp-interval` | `2.0` | Interval of the IGMP reports, in seconds |
 | `--with-eth-ptp-rfic-clock` | off | PTP discipline of the FPGA 10 MHz clock that feeds the clock generator |
 | `--with-eth-vrt` | off | VRT streamer on the RX path; not selected after load |
+| `--with-eth-rdma` | off | RDMA (RoCEv2) sample streams, next to the raw UDP ones |
+| `--eth-rdma-mtu` | `1024` | RDMA path MTU, payload bytes per packet: `256`, `512` or `1024` |
+| `--eth-rdma-tx-mode` | `rc` | Queue pair of the TX stream of the host: `rc` (reliable, flow control) or `uc` |
 | `--vrt-dst-ip` | `239.168.1.100` | Destination IP address of the VRT packets |
 | `--vrt-dst-port` | `4991` | Destination UDP port of the VRT packets |
 
@@ -88,7 +91,8 @@ Ethernet needs the `baseboard` variant. `--eth-ptp-no-igmp` is `eth_ptp_igmp=Fal
 `BaseSoC`. The PHYs and the streaming are in [Host links](#host-links), PTP in
 [Time synchronisation](#timing); the `5000baser` PHY is Experimental
 ([Status](#intro-status)). The software selects the VRT route when it is built
-against the `csr.h` of the build ([VRT streaming](#flow-eth-vrt)).
+against the `csr.h` of the build ([VRT streaming](#flow-eth-vrt)). `--with-eth-rdma` needs a
+LiteEth with the RoCEv2 streamer ([RDMA streams](#links-eth-rdma)).
 
 ## SATA {#opt-sata}
 

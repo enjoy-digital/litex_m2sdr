@@ -20,7 +20,7 @@ import tempfile
 # - m2_pcie: PCIe with PTM, the oversampling RFIC PHY, the GPIO core and the PCIe LiteScope probe
 #   (analyzer bank, LTSSM tracer of the PCIe PHY).
 # - baseboard_eth_sata: Ethernet (1000BASE-X) with PTP, the PTP-disciplined RFIC reference and the
-#   VRT streamer, with SATA.
+#   VRT streamer and the RDMA streamer, with SATA.
 # - baseboard_eth_5g: Ethernet with the 5GBASE-R PHY, for its diagnostics registers.
 # - baseboard_usb3: the USB3 host link (needs the usb3_pipe package), without its debug registers,
 #   which the USB3-PIPE manual documents.
@@ -29,7 +29,7 @@ CONFIGS = {
     "m2_pcie"            : ["--variant=m2", "--with-pcie", "--with-pcie-ptm",
         "--with-rfic-oversampling", "--with-gpio", "--with-pcie-probe"],
     "baseboard_eth_sata" : ["--variant=baseboard", "--with-eth", "--with-eth-ptp",
-        "--with-eth-ptp-rfic-clock", "--with-eth-vrt", "--with-sata"],
+        "--with-eth-ptp-rfic-clock", "--with-eth-vrt", "--with-eth-rdma", "--with-sata"],
     "baseboard_eth_5g"   : ["--variant=baseboard", "--with-eth", "--eth-phy=5000baser"],
     "baseboard_usb3"     : ["--variant=baseboard", "--with-usb3"],
 }
@@ -76,6 +76,7 @@ BANKS = [
     ("eth_rx_streamer",      "Ethernet RX streamer (LiteEth)",    "LiteEthStream2UDPTX",   "liteeth/frontend/stream.py"),
     ("eth_tx_streamer",      "Ethernet TX streamer (LiteEth)",    "LiteEthUDP2StreamRX",   "liteeth/frontend/stream.py"),
     ("eth_tx_status",        "Ethernet TX status",                "UDPTXStatus",           "litex_m2sdr/gateware/udp.py"),
+    ("eth_rdma",             "Ethernet RDMA streamer (LiteEth)",  "LiteEthRoCEv2Streamer", "liteeth/frontend/rocev2.py"),
     ("eth_rx_mode",          "Ethernet RX mode",                  "BaseSoC",               "litex_m2sdr/soc.py"),
     ("vrt_streamer",         "VRT streamer",                      "VRTSignalPacketStreamer", "litex_m2sdr/gateware/vrt.py"),
     ("eth_ptp",              "Ethernet PTP (LiteEth)",            "LiteEthPTP",            "liteeth/core/ptp.py"),

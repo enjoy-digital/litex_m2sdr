@@ -567,6 +567,18 @@ enum m2sdr_feature_flag {
 #else
     M2SDR_FEATURE_TXNRX_AUTO = 0,
 #endif
+    /* RDMA (RoCEv2) sample streams on Ethernet (m2sdr_liteeth_set_rdma()). */
+#ifdef CSR_CAPABILITY_FEATURES_ETH_RDMA_OFFSET
+    M2SDR_FEATURE_ETH_RDMA = 1u << CSR_CAPABILITY_FEATURES_ETH_RDMA_OFFSET,
+#else
+    M2SDR_FEATURE_ETH_RDMA = 0,
+#endif
+    /* RDMA TX stream on a Reliable Connection: paced by the board, nothing lost. */
+#ifdef CSR_CAPABILITY_FEATURES_ETH_RDMA_TX_RC_OFFSET
+    M2SDR_FEATURE_ETH_RDMA_TX_RC = 1u << CSR_CAPABILITY_FEATURES_ETH_RDMA_TX_RC_OFFSET,
+#else
+    M2SDR_FEATURE_ETH_RDMA_TX_RC = 0,
+#endif
     /* The USB3 TX stream carries the TX header: hardware timed TX works over USB3. */
 #ifdef CSR_CAPABILITY_FEATURES_USB3_TX_HEADER_OFFSET
     M2SDR_FEATURE_USB3_TX_HEADER = 1u << CSR_CAPABILITY_FEATURES_USB3_TX_HEADER_OFFSET,
@@ -1057,6 +1069,13 @@ int m2sdr_liteeth_rx_stream_deactivate(struct m2sdr_dev *dev);
 int m2sdr_liteeth_tx_stream_activate(struct m2sdr_dev *dev);
 int m2sdr_liteeth_tx_stream_deactivate(struct m2sdr_dev *dev);
 int m2sdr_liteeth_set_rx_timeout_recovery(struct m2sdr_dev *dev, bool enable);
+/* RDMA (RoCEv2) sample streams, with M2SDR_FEATURE_ETH_RDMA and an RDMA adapter on the link to
+ * the board: the buffers are received and sent by the adapter in place of UDP sockets, and with
+ * M2SDR_FEATURE_ETH_RDMA_TX_RC the TX stream is paced by the board and lossless. The registers
+ * stay on Etherbone. To set before the streams are configured; without it, the environment
+ * variable M2SDR_ETH_RDMA=1 asks for them. The buffers are then 8192 bytes, header included
+ * (the default). Returns M2SDR_ERR_UNSUPPORTED when the library is built without libibverbs. */
+int m2sdr_liteeth_set_rdma(struct m2sdr_dev *dev, bool enable);
 /* Ethernet has no flow control of its own: a host that sends faster than the board transmits
  * fills the TX FIFO of the FPGA, which then drops datagrams. With M2SDR_FEATURE_ETH_TX_STATUS
  * the library reads the level of that FIFO and holds m2sdr_sync_tx() and

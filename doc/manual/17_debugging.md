@@ -381,6 +381,37 @@ sudo sysctl -w net.core.rmem_max=8388608
 sudo sysctl -w net.core.wmem_max=8388608
 ```
 
+### RDMA streams {#debug-eth-rdma}
+
+A capture on the network interface of the host does not show the RDMA packets: the adapter
+takes them before the network stack. The counters of the adapter and of the board tell where a
+stream stops or loses data.
+
+```sh
+m2sdr_rdma_test -i 192.168.1.50 -t 10 loopback    # Stream loopback of the FPGA, both directions.
+grep . /sys/class/infiniband/*/ports/1/hw_counters/{out_of_sequence,out_of_buffer,rnr_nak_retry_err}
+ethtool -S <interface> | grep -E "rx_crc_errors_phy|rx_symbol_err_phy|rx_vport_rdma_unicast_packets"
+```
+
+| Symptom | Counters | Cause |
+|----------------------|--------------------------------------------|--------------------------------|
+| Nothing received | The adapter and the board count the packets | Queue pair number, sequence number or path MTU differ between the host and `eth_rdma` |
+| RX frames missing | `out_of_sequence` and `rx_crc_errors_phy` rise together | Frames damaged on the link: cable, module, signal |
+| RX frames missing | `out_of_buffer` rises | The program does not read fast enough |
+| TX slow, nothing lost | `rnr_nak_retry_err` and `eth_rdma_rx_no_room` rise | Normal on a Reliable Connection: the TX FIFO of the board holds the host back |
+| TX samples missing | `eth_rdma_rx_no_room`, `eth_rdma_rx_psn_errors` | Unreliable Connection, without flow control: pace the writer, or use the `rc` TX mode |
+
+The adapter counts the packets it receives in `rx_vport_rdma_unicast_packets`, the board the ones
+it sends in `eth_rdma_tx_packets`.
+
+A frame damaged on the link is lost for an RX stream, over RDMA as over UDP, and the stream then
+misses 8 KiB of samples. On a Reliable Connection the adapter sends a damaged TX packet again.
+`eth_rdma_rx_psn_errors` also counts the packets the adapter had already sent behind a refused
+one: on a Reliable Connection it rises with `eth_rdma_rx_no_room` without any loss.
+
+The host needs an address on the network of the board on its RDMA adapter, and the kernel modules
+of the adapter loaded: `rdma link` then lists the interface with the state `ACTIVE`.
+
 ### SoapySDR over Ethernet {#debug-eth-soapy}
 
 Force the module and the device arguments, so that another installed module does not hide the
@@ -657,7 +688,7 @@ simulator other than the Migen one and no toolchain.
 |----------------|-------------------------------------------------------------|-----------------------|
 | Gateware blocks | `test_ad9361.py`, `test_agc.py`, `test_spi.py`, `test_rfic.py`, `test_header.py`, `test_loopback.py`, `test_time_core.py`, `test_pps.py`, `test_cdc.py`, `test_gpio.py`, `test_led.py`, `test_measurement.py`, `test_capability.py`, `test_si5351.py`, `test_vrt.py` | Each block in simulation, with stalls and corner cases |
 | Clocking and links | `test_qpll.py`, `test_clock_discipline.py`, `test_ptp_discipline.py`, `test_ptp_identity.py`, `test_pcie_workaround.py`, `test_shared_etherbone.py`, `test_sata_streamers.py`, `test_sata_stream_tap.py`, `test_usb3_streamers.py` | QPLL channel allocation, discipline loops, Etherbone sharing, SATA and USB3 streamers |
-| SoC elaboration | `test_cli_args.py`, `test_soc_eth_ptp.py`, `test_soc_eth_sata.py`, `test_soc_ptm.py`, `test_soc_clk10_discipline.py`, `test_soc_white_rabbit.py`, `test_soc_usb3.py`, `test_soc_pcie_dmas.py`, `test_csr_map.py` | Option rules, defaults, build names, registers of whole configurations, agreement with the committed `csr.h` |
+| SoC elaboration | `test_cli_args.py`, `test_soc_eth_ptp.py`, `test_soc_eth_sata.py`, `test_soc_eth_rdma.py`, `test_soc_ptm.py`, `test_soc_clk10_discipline.py`, `test_soc_white_rabbit.py`, `test_soc_usb3.py`, `test_soc_pcie_dmas.py`, `test_csr_map.py` | Option rules, defaults, build names, registers of whole configurations, agreement with the committed `csr.h` |
 | Scripts | `test_release.py`, `test_github_release.py`, `test_flash_release.py`, `test_ptp_check_script.py`, `test_pcie_time_sync_script.py`, `test_pcie_ltssm_script.py`, `test_sample_format_loss.py` | Release, flash and check scripts, without hardware |
 
 The SoC elaboration tests build `BaseSoC` with a set of options and export its register map,

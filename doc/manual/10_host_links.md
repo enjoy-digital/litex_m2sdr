@@ -398,6 +398,53 @@ The Ethernet streamers and the SATA streamers are 64 bits wide. The 128-bit data
 oversampling mode is made for PCIe: the script refuses `--with-rfic-oversampling` with
 `--with-eth` or `--with-sata`.
 
+### RDMA streams {#links-eth-rdma}
+
+With `--with-eth-rdma`, the bitstream also carries the two sample streams as RDMA messages
+(RoCEv2), for a host with an RDMA network adapter. The adapter writes the received frames into
+the buffers of the application and sends from them: the samples do not go through the socket
+layer of the host. The raw UDP streams stay in the bitstream, and the registers stay on
+Etherbone.
+
+| Direction | Queue pair of the host | Flow control | A lost packet |
+|--------------|--------------------------|----------------------------|--------------------------------|
+| RX | Unreliable Connection | None, as with UDP | Its frame is dropped by the adapter |
+| TX, `rc` | Reliable Connection | The TX FIFO holds the host back | Sent again by the adapter |
+| TX, `uc` | Unreliable Connection | None, as with UDP | The rest of its buffer is dropped |
+
+The TX mode is a build option, `--eth-rdma-tx-mode`, and `rc` is the default.
+
+**RX.** Each frame of 8 KiB of the RX stream is one message, cut in packets of 1024 bytes of
+payload (`--eth-rdma-mtu`). The adapter gives a buffer to the application when the last packet
+of its frame arrives, so a buffer always holds one whole frame.
+
+The RX stream starts as with UDP: the RX header is held in reset until the direction is enabled,
+and the streamer keeps nothing of a previous run, so the first message is a fresh frame.
+
+**TX.** The messages of the host go into the TX FIFO of the UDP streamer, with its priming. On a
+Reliable Connection, a packet that does not fit in the FIFO is refused, and the adapter waits
+and sends it again (RNR NAK). The host therefore writes without pacing and nothing is dropped:
+the sample clock of the board paces the stream. This is what raw UDP cannot do.
+
+The streamer is the RoCEv2 streamer of LiteEth, on UDP port 4791. It has no connection manager:
+the library creates its queue pairs, reads the path MTU in `eth_rdma_pmtu` and writes its queue
+pair numbers and its IP address to the registers of the streamer (`eth_rdma`). The queue pair
+number of the board is `0x100`.
+
+Each direction uses RDMA while it is enabled in `eth_rdma_control`, raw UDP otherwise. The
+TX streamer must stay enabled in both cases, because its enable also opens the output of the
+TX FIFO.
+
+| Bit of `eth_rdma_control` | Effect |
+|-----------------------------|----------------------------------------------------------|
+| `tx_enable` | The RX stream leaves as RDMA messages, not as UDP datagrams |
+| `rx_enable` | The TX FIFO is fed by the RDMA messages of the host; UDP datagrams are dropped |
+
+The names of the bits follow the packets of the streamer: it transmits the RX stream.
+
+The software side is in [RDMA helper](#sw-rdma), the measurements in
+[RDMA streams](#perf-eth-rdma).
+
 ### VRT streamer {#links-eth-vrt}
 
 With `--with-eth-vrt` the RX stream can also leave the board as VRT packets, the VITA 49 format

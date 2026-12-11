@@ -128,11 +128,32 @@ if(ENABLE_LITEUSB)
     endif()
 endif()
 
+########################################################################
+## RDMA (libibverbs): must match the libm2sdr build (user Makefile
+## builds the RDMA sample streams of the Ethernet boards when libibverbs
+## is found, RDMA=0 disables them).
+########################################################################
+
+option(ENABLE_LITEETH_RDMA "Link the RDMA (RoCEv2) Ethernet streams of libm2sdr (requires libibverbs)" ON)
+set(LITEETH_RDMA_LIBRARIES "")
+if(ENABLE_LITEETH_RDMA)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(LIBIBVERBS QUIET libibverbs)
+    endif()
+    if(LIBIBVERBS_FOUND)
+        set(LITEETH_RDMA_LIBRARIES ${LIBIBVERBS_LIBRARIES})
+        message(STATUS "LiteEth RDMA streams enabled")
+    else()
+        message(STATUS "libibverbs not found: LiteEth RDMA streams disabled")
+    endif()
+endif()
+
 SOAPY_SDR_MODULE_UTIL(
     TARGET SoapyLiteXM2SDR
     SOURCES LiteXM2SDRDevice.cpp LiteXM2SDRStreaming.cpp
     LiteXM2SDRRegistration.cpp
-    LIBRARIES ${LIBM2SDR_STATIC_LIBRARY} ${LITEUSB_LIBRARIES} m
+    LIBRARIES ${LIBM2SDR_STATIC_LIBRARY} ${LITEUSB_LIBRARIES} ${LITEETH_RDMA_LIBRARIES} m
 )
 
 # Keep AD9361/libm2sdr symbols private to this Soapy module. Gqrx/gr-osmosdr

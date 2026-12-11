@@ -22,7 +22,7 @@ places the others. The addresses are in the `csr.csv` and `csr.h` of a build.
 | Configuration | Target and options |
 |------------------------|--------------------------------------------------------|
 | `m2_pcie` | `litex_m2sdr.py` `--variant=m2` `--with-pcie` `--with-pcie-ptm` `--with-rfic-oversampling` `--with-gpio` `--with-pcie-probe` |
-| `baseboard_eth_sata` | `litex_m2sdr.py` `--variant=baseboard` `--with-eth` `--with-eth-ptp` `--with-eth-ptp-rfic-clock` `--with-eth-vrt` `--with-sata` |
+| `baseboard_eth_sata` | `litex_m2sdr.py` `--variant=baseboard` `--with-eth` `--with-eth-ptp` `--with-eth-ptp-rfic-clock` `--with-eth-vrt` `--with-eth-rdma` `--with-sata` |
 | `baseboard_eth_5g` | `litex_m2sdr.py` `--variant=baseboard` `--with-eth` `--eth-phy=5000baser` |
 | `baseboard_usb3` | `litex_m2sdr.py` `--variant=baseboard` `--with-usb3` |
 
@@ -46,7 +46,7 @@ Bank `capability`.
 | Register | Offset | Bits | Access | Description |
 |----------------------------|-------------|--------|---------|----------------------------------------|
 | `api_version` | `0x0000` | 32 | ro | API Version of the gateware (e.g., 0x0100 for v1.0). |
-| `features` | `0x0004` | 17 | ro | Hardware feature presence bitfield. |
+| `features` | `0x0004` | 19 | ro | Hardware feature presence bitfield. |
 | `pcie_config` | `0x0008` | 7 | ro | PCIe configuration. Valid only if features.pcie is set. |
 | `eth_config` | `0x000c` | 4 | ro | Ethernet configuration. Valid only if features.eth is set. |
 | `sata_config` | `0x0010` | 4 | ro | SATA configuration. Valid only if features.sata is set. |
@@ -76,6 +76,8 @@ Fields of `features`:
 | `eth_tx_status` | 14 | Ethernet TX FIFO level and dropped datagrams are readable: flow control of the host. |
 | `txnrx_auto` | 15 | TX gating of the RFIC on the TXNRX pin (ad9361 txnrx_control, header tx_lead). |
 | `tx_loss_` `counters` | 16 | TX losses before the gate are counted: header tx_resyncs, Ethernet MAC receive errors (eth_tx_status). |
+| `eth_rdma` | 17 | Ethernet sample streams over RDMA (RoCEv2 SEND messages, eth_rdma) are present. |
+| `eth_rdma_tx_rc` | 18 | RDMA TX stream of the host on a Reliable Connection queue pair (else Unreliable Connection). |
 
 Fields of `pcie_config`:
 
@@ -907,6 +909,35 @@ Bank `eth_tx_status`.
 | `drops` | `0x0008` | 32 | ro | Datagrams dropped for lack of room in the Ethernet TX FIFO (free-running). |
 | `mac_crc_errors` | `0x000c` | 32 | ro | Ethernet frames received with a bad CRC and discarded by the MAC (free-running). |
 | `mac_preamble_` `errors` | `0x0010` | 32 | ro | Ethernet frames received with a bad preamble and discarded by the MAC (free-running). |
+
+## Ethernet RDMA streamer (LiteEth) {#reg-eth-rdma}
+
+Defined by `LiteEthRoCEv2Streamer` (`liteeth/frontend/rocev2.py`).
+
+Bank `eth_rdma`.
+
+| Register | Offset | Bits | Access | Description |
+|----------------------------|-------------|--------|---------|----------------------------------------|
+| `control` | `0x0000` | 2 | rw | See the fields below. Reset `0x0`. |
+| `ip_address` | `0x0004` | 32 | rw | IP address of the host. Reset `0x0`. |
+| `tx_dest_qp` | `0x0008` | 24 | rw | TX: queue pair number of the host. Reset `0x0`. |
+| `tx_psn` | `0x000c` | 24 | rw | TX: first packet sequence number (loaded while disabled). Reset `0x0`. |
+| `rx_qp` | `0x0010` | 24 | rw | RX: queue pair number of the core. Reset `0x0`. |
+| `rx_dest_qp` | `0x0014` | 24 | rw | RX: queue pair number of the host, for the ACKs (Reliable Connection). Reset `0x0`. |
+| `rx_psn` | `0x0018` | 24 | rw | RX: first packet sequence number expected (Reliable Connection, loaded while disabled). Reset `0x0`. |
+| `rx_rnr_timer` | `0x001c` | 5 | rw | RX: RNR NAK timer code (Reliable Connection). Reset `0x1`. |
+| `tx_packets` | `0x0020` | 32 | ro | TX: packets sent. |
+| `rx_packets` | `0x0024` | 32 | ro | RX: packets taken. |
+| `rx_psn_errors` | `0x0028` | 32 | ro | RX: packets dropped, out of sequence. |
+| `rx_no_room` | `0x002c` | 32 | ro | RX: packets dropped, no room (Reliable Connection: RNR NAK). |
+| `pmtu` | `0x0030` | 16 | ro | Path MTU: payload bytes of the packets (build parameter). |
+
+Fields of `control`:
+
+| Field | Bits | Description |
+|------------------------|---------|------------------------------------------------------|
+| `tx_enable` | 0 | Enable the TX packets. |
+| `rx_enable` | 1 | Enable the RX packets. |
 
 ## Ethernet RX mode {#reg-eth-rx-mode}
 

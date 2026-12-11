@@ -139,6 +139,7 @@ class BaseSoC(SoCMini):
         "eth_rx_streamer"  : 15,
         "eth_tx_streamer"  : 16,
         "eth_tx_status"    : 43,
+        "eth_rdma"         : 44,
         "eth_ptp"          : 37,
         "ptp_discipline"   : 38,
         "ptp_identity"     : 39,
@@ -180,6 +181,7 @@ class BaseSoC(SoCMini):
         with_eth_ptp           = False, eth_ptp_p2p=False, eth_ptp_igmp=True, eth_ptp_igmp_interval=2,
         with_eth_ptp_rfic_clock = False,
         with_eth_vrt           = False, vrt_dst_ip="239.168.1.100", vrt_dst_port=4991,
+        with_eth_rdma          = False, eth_rdma_mtu=1024, eth_rdma_tx_mode="rc",
         with_sata              = False, sata_gen=2,
         with_usb3              = False, usb3_sfp=0, usb3_vid=USB3_VID, usb3_pid=USB3_PID, with_usb3_debug=False,
         with_white_rabbit      = False, wr_sfp=None, wr_dac_bits=16, wr_firmware=None,
@@ -262,6 +264,8 @@ class BaseSoC(SoCMini):
             raise ValueError("White Rabbit SFP must be resolved before BaseSoC initialization.")
         if with_eth_ptp and not with_eth:
             raise ValueError("Ethernet PTP requires --with-eth.")
+        if with_eth_rdma and not with_eth:
+            raise ValueError("Ethernet RDMA requires --with-eth.")
         if with_eth_ptp and with_white_rabbit:
             raise ValueError("Ethernet PTP and White Rabbit cannot both own the board time generator in the same build yet.")
         if with_eth_ptp_rfic_clock and not with_eth_ptp:
@@ -361,6 +365,10 @@ class BaseSoC(SoCMini):
 
             # Ethernet TX FIFO level and dropped datagrams, for the flow control of the host.
             eth_tx_status   = with_eth,
+
+            # Ethernet sample streams over RDMA (RoCEv2), next to the raw UDP streams.
+            eth_rdma        = with_eth_rdma,
+            eth_rdma_tx_rc  = with_eth_rdma and (eth_rdma_tx_mode == "rc"),
 
             # Losses of the TX stream before the gate: header resyncs, Ethernet MAC receive errors.
             tx_loss_counters = True,
@@ -690,10 +698,48 @@ class BaseSoC(SoCMini):
             self.eth_tx_dropper = UDPPacketDropper(eth_streamer_port.source.description)
             self.comb += [
                 eth_streamer_port.source.connect(self.eth_tx_dropper.sink),
-                self.eth_tx_dropper.source.connect(self.eth_tx_streamer.sink),
                 self.eth_tx_dropper.room.eq(
                     self.eth_tx_streamer.fifo.level < (eth_tx_streamer_fifo_depth - 256)),
             ]
+
+            # RDMA (RoCEv2) Streamer.
+            # -----------------------
+            # The same sample streams as SEND messages on the RoCEv2 UDP port, for a host with an
+            # RDMA adapter: one message per RX frame to the host; the TX messages of the host go
+            # through the TX FIFO of the UDP streamer, with the room of the FIFO as flow control
+            # (RNR NAK on a Reliable Connection, the host adapter waits: nothing is dropped).
+            # Each direction uses RDMA while it is enabled in the RDMA streamer, raw UDP otherwise.
+            if with_eth_rdma:
+                # Imported here so builds with an older LiteEth keep working without RDMA.
+                from liteeth.frontend.rocev2 import LiteEthRoCEv2Streamer
+                self.eth_rdma = LiteEthRoCEv2Streamer(
+                    udp                   = self.ethcore_etherbone.udp,
+                    local_ip_address      = eth_local_ip,
+                    data_width            = 64,
+                    pmtu                  = eth_rdma_mtu,
+                    tx_max_message_length = 8192, # RX frame: a stream without header has no last.
+                    rx_mode               = eth_rdma_tx_mode,
+                    with_csr              = True,
+                )
+                eth_rdma_tx = self.eth_rdma.rx # TX samples: packets received from the host.
+                self.comb += [
+                    eth_rdma_tx.room.eq(
+                        self.eth_tx_streamer.fifo.level < (eth_tx_streamer_fifo_depth - 2*eth_rdma_mtu//8)),
+                    If(eth_rdma_tx.enable,
+                        self.eth_tx_dropper.source.ready.eq(1), # Raw UDP datagrams are dropped.
+                        self.eth_tx_streamer.sink.valid.eq(self.eth_rdma.source.valid),
+                        self.eth_tx_streamer.sink.last.eq(self.eth_rdma.source.last),
+                        self.eth_tx_streamer.sink.data.eq(self.eth_rdma.source.data),
+                        self.eth_tx_streamer.sink.be.eq(0xff),
+                        self.eth_tx_streamer.sink.dst_port.eq(self.eth_tx_streamer.udp_port),
+                        self.eth_rdma.source.ready.eq(self.eth_tx_streamer.sink.ready),
+                    ).Else(
+                        self.eth_tx_dropper.source.connect(self.eth_tx_streamer.sink),
+                        self.eth_rdma.source.ready.eq(1),
+                    ),
+                ]
+            else:
+                self.comb += self.eth_tx_dropper.source.connect(self.eth_tx_streamer.sink)
             # Level of the TX FIFO for the host: it sends at the rate at which the board
             # transmits, and nothing is dropped.
             self.eth_tx_status = UDPTXStatus(fifo_depth=eth_tx_streamer_fifo_depth)
@@ -964,18 +1010,28 @@ class BaseSoC(SoCMini):
             ]
         if with_eth:
             if with_eth_vrt:
-                self.comb += [
-                    self.crossbar.demux.source1.connect(self.eth_rx_demux.sink, omit={"error"}),
-                    self.eth_rx_demux.source1.connect(self.eth_rx_streamer.sink),
-                ]
+                self.comb += self.crossbar.demux.source1.connect(self.eth_rx_demux.sink, omit={"error"})
+                eth_rx_source = self.eth_rx_demux.source1
             else:
-                self.comb += self.crossbar.demux.source1.connect(self.eth_rx_streamer.sink)
-            # Raw UDP stream disabled: the RX Header in reset drains the stream, with the old
-            # samples of the RFIC RX FIFO, and the first frame sent to the host starts with a
+                eth_rx_source = self.crossbar.demux.source1
+            eth_rx_enable = self.eth_rx_streamer.enable
+            if with_eth_rdma:
+                # RX samples: messages sent to the host, while enabled in the RDMA streamer.
+                eth_rdma_rx   = self.eth_rdma.tx
+                eth_rx_enable = eth_rx_enable | eth_rdma_rx.enable
+                self.comb += If(eth_rdma_rx.enable,
+                    eth_rx_source.connect(self.eth_rdma.sink, keep={"valid", "ready", "last", "data"}),
+                ).Else(
+                    eth_rx_source.connect(self.eth_rx_streamer.sink),
+                )
+            else:
+                self.comb += eth_rx_source.connect(self.eth_rx_streamer.sink)
+            # Raw UDP and RDMA streams disabled: the RX Header in reset drains the stream, with the
+            # old samples of the RFIC RX FIFO, and the first frame sent to the host starts with a
             # header.
             eth_rx_raw = (self.eth_rx_mode.fields.sel == 1) if with_eth_vrt else 1
             self.comb += If((self.crossbar.demux.sel == 1) & eth_rx_raw,
-                self.header.rx.reset.eq(~self.eth_rx_streamer.enable)
+                self.header.rx.reset.eq(~eth_rx_enable)
             )
         if with_usb3:
             self.comb += [

@@ -18,6 +18,12 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**Ethernet RDMA (RoCEv2) Sample Streams**
+- Gateware: `--with-eth-rdma` adds the RoCEv2 streamer of LiteEth next to the raw UDP streamers (`eth_rdma`, capability bits `eth_rdma`/`eth_rdma_tx_rc`): RX frames as Unreliable Connection SEND messages, TX on a Reliable Connection (`--eth-rdma-tx-mode=rc`, default: RNR NAK flow control on the TX FIFO, no host pacing, nothing dropped) or an Unreliable Connection (`uc`); `--eth-rdma-mtu`.
+- Software: RDMA stream backend in `libm2sdr` when libibverbs is found (`make RDMA=0` leaves it out; SoapySDR `ENABLE_LITEETH_RDMA`), selected with `m2sdr_liteeth_set_rdma()` or `M2SDR_ETH_RDMA=1`; registers stay on Etherbone. `m2sdr_rdma_test` (stream loopback and RX checks on the verbs helper `libliteeth/liteeth_rdma.c`).
+- Gateware: the sys/RFIC clock crossing is constrained by clock signal (the name-based group missed the RFIC clock when Vivado named its net `rfic_clk_1`).
+- Manual: RDMA streams (Host links), RDMA helper (Software), RDMA debugging, measurements.
+
 **Autotest: PCIe Lanes Of The Gateware**
 - `autotest.py` takes the expected PCIe link width from the `PCIe Lanes` of `m2sdr_util info` and scales the DMA loopback threshold with it (2.5Gbps per lane): a M.2 board with a x1 or x2 image (the released ones) no longer fails the PCIe speed and DMA loopback checks, which assumed x4.
 

@@ -123,6 +123,9 @@ def main():
     parser.add_argument("--eth-ptp-no-igmp", action="store_true",     help="Disable PTP multicast IGMP reports.")
     parser.add_argument("--eth-ptp-igmp-interval", default=2.0, type=float, help="PTP multicast IGMP report interval in seconds.")
     parser.add_argument("--with-eth-ptp-rfic-clock", action="store_true", help="Add optional PTP discipline for the FPGA 10MHz clock feeding SI5351C/AD9361 reference mode.")
+    parser.add_argument("--with-eth-rdma",   action="store_true",     help="Enable Ethernet RDMA (RoCEv2) sample streams, next to the raw UDP ones.")
+    parser.add_argument("--eth-rdma-mtu",    default=1024, type=int,  help="RDMA path MTU (payload bytes per packet).", choices=[256, 512, 1024])
+    parser.add_argument("--eth-rdma-tx-mode", default="rc",           help="RDMA queue pair type of the TX stream of the host: rc (reliable, flow control) or uc.", choices=["rc", "uc"])
     parser.add_argument("--with-eth-vrt",    action="store_true",     help="Enable Ethernet RX VRT UDP streamer path.")
     parser.add_argument("--vrt-dst-ip",      default="239.168.1.100", help="VRT destination IP address (when --with-eth-vrt).")
     parser.add_argument("--vrt-dst-port",    default=4991, type=int,  help="VRT destination UDP port (when --with-eth-vrt).")
@@ -253,6 +256,9 @@ def main():
         eth_ptp_igmp  = not args.eth_ptp_no_igmp,
         eth_ptp_igmp_interval = args.eth_ptp_igmp_interval,
         with_eth_ptp_rfic_clock = args.with_eth_ptp_rfic_clock,
+        with_eth_rdma    = args.with_eth_rdma,
+        eth_rdma_mtu     = args.eth_rdma_mtu,
+        eth_rdma_tx_mode = args.eth_rdma_tx_mode,
         with_eth_vrt  = args.with_eth_vrt,
         vrt_dst_ip    = args.vrt_dst_ip,
         vrt_dst_port  = args.vrt_dst_port,
@@ -327,6 +333,10 @@ def main():
                     r += "_no_igmp"
             if args.with_eth_vrt:
                 r += "_vrt"
+            if args.with_eth_rdma:
+                r += "_rdma"
+                if args.eth_rdma_tx_mode != "rc":
+                    r += f"_{args.eth_rdma_tx_mode}"
         if args.with_sata:
             r += f"_sata"
         if args.with_usb3:
