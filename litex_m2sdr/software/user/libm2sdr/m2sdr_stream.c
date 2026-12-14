@@ -613,9 +613,6 @@ static int m2sdr_liteeth_rdma_open(struct m2sdr_dev *dev, size_t buffer_bytes, u
 }
 
 static int      m2sdr_liteeth_rdma_tx_reliable(const struct m2sdr_dev *dev) { (void)dev; return 0; }
-static int      m2sdr_liteeth_rdma_rx_start(struct m2sdr_dev *dev) { (void)dev; return M2SDR_ERR_UNSUPPORTED; }
-static int      m2sdr_liteeth_rdma_rx_stop(struct m2sdr_dev *dev) { (void)dev; return M2SDR_ERR_OK; }
-static int      m2sdr_liteeth_rdma_tx_start(struct m2sdr_dev *dev) { (void)dev; return M2SDR_ERR_UNSUPPORTED; }
 static void     m2sdr_liteeth_rdma_tx_drain(struct m2sdr_dev *dev) { (void)dev; }
 static void     m2sdr_liteeth_rdma_close(struct m2sdr_dev *dev) { (void)dev; }
 static void     m2sdr_liteeth_rdma_flush_rx(struct m2sdr_dev *dev) { (void)dev; }
@@ -729,8 +726,10 @@ int m2sdr_liteeth_rx_stream_activate(struct m2sdr_dev *dev,
          * without this drain keeps them, and the wait changes nothing. */
         if (m2sdr_reg_write(dev, CSR_ETH_RX_STREAMER_ENABLE_ADDR, 0) != 0)
             return M2SDR_ERR_IO;
+#ifdef M2SDR_LITEETH_RDMA
         if (dev->rdma_inited && m2sdr_liteeth_rdma_rx_stop(dev) != M2SDR_ERR_OK)
             return M2SDR_ERR_IO;
+#endif
 #ifdef M2SDR_CSR_ETH_RX_MODE_ADDR
         if (m2sdr_reg_write(dev, M2SDR_CSR_ETH_RX_MODE_ADDR, 1) != 0)
             return M2SDR_ERR_IO;
@@ -738,14 +737,16 @@ int m2sdr_liteeth_rx_stream_activate(struct m2sdr_dev *dev,
         if (m2sdr_reg_write(dev, CSR_CROSSBAR_DEMUX_SEL_ADDR, 1) != 0)
             return M2SDR_ERR_IO;
         usleep(M2SDR_LITEETH_RX_START_DRAIN_US);
+#ifdef M2SDR_LITEETH_RDMA
         if (dev->rdma_inited) {
             /* RDMA in place of the UDP streamer, on the same stream. */
             rc = m2sdr_liteeth_rdma_rx_start(dev);
             if (rc != M2SDR_ERR_OK)
                 return rc;
-        } else if (m2sdr_reg_write(dev, CSR_ETH_RX_STREAMER_ENABLE_ADDR, 1) != 0) {
+        } else
+#endif
+        if (m2sdr_reg_write(dev, CSR_ETH_RX_STREAMER_ENABLE_ADDR, 1) != 0)
             return M2SDR_ERR_IO;
-        }
 #else
         return M2SDR_ERR_UNSUPPORTED;
 #endif
@@ -795,8 +796,10 @@ int m2sdr_liteeth_rx_stream_deactivate(struct m2sdr_dev *dev)
 #ifdef CSR_ETH_RX_STREAMER_ENABLE_ADDR
     (void)m2sdr_reg_write(dev, CSR_ETH_RX_STREAMER_ENABLE_ADDR, 0);
 #endif
+#ifdef M2SDR_LITEETH_RDMA
     if (dev->rdma_inited)
         (void)m2sdr_liteeth_rdma_rx_stop(dev);
+#endif
 #ifdef CSR_VRT_STREAMER_VRT_STREAMER_ENABLE_ADDR
     (void)m2sdr_reg_write(dev, CSR_VRT_STREAMER_VRT_STREAMER_ENABLE_ADDR, 0);
 #endif
@@ -927,8 +930,10 @@ int m2sdr_liteeth_tx_stream_activate(struct m2sdr_dev *dev)
     if (m2sdr_reg_write(dev, CSR_CROSSBAR_MUX_SEL_ADDR, 1) != 0)
         return M2SDR_ERR_IO;
     /* RDMA: the messages of the host feed the TX FIFO in place of the UDP datagrams. */
+#ifdef M2SDR_LITEETH_RDMA
     if (dev->rdma_inited && m2sdr_liteeth_rdma_tx_start(dev) != M2SDR_ERR_OK)
         return M2SDR_ERR_IO;
+#endif
     if (m2sdr_reg_write(dev, CSR_ETH_TX_STREAMER_ENABLE_ADDR, 1) != 0)
         return M2SDR_ERR_IO;
     m2sdr_loss_counters_base(dev, M2SDR_TX);
