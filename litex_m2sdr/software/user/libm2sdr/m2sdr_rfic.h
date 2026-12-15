@@ -80,6 +80,24 @@ int m2sdr_rfic_register(unsigned rfic_type, const struct m2sdr_rfic_ops *ops);
  * M2SDR_ERR_INVAL for the other IDs (0x00 is the LiteX-M2SDR). */
 int m2sdr_board_register_name(unsigned board_id, const char *name);
 
+/* Scaling of the system monitor of an FPGA (XADC, SYSMON):
+ * - temperature (C) = raw/full_scale*temperature_scale - temperature_offset
+ * - voltage (V)     = raw/full_scale*voltage_scale */
+struct m2sdr_fpga_sensors_scale {
+    double full_scale;
+    double temperature_scale;
+    double temperature_offset;
+    double voltage_scale;
+};
+
+/* m2sdr_board_register_sensors() is there (board packages that also build with the previous versions). */
+#define M2SDR_HAS_BOARD_SENSORS 1
+
+/* Register the scaling of the FPGA sensors of a board ID (0x80 to 0xff), NULL to remove it, used by
+ * m2sdr_get_fpga_sensors(). The structure is not copied. Without it: 7-Series XADC, 12 bits. Returns
+ * M2SDR_ERR_INVAL for the other IDs or a full scale of 0. */
+int m2sdr_board_register_sensors(unsigned board_id, const struct m2sdr_fpga_sensors_scale *scale);
+
 /* Device accessors for the backends. */
 unsigned m2sdr_rfic_index(struct m2sdr_dev *dev);  /* RFIC of the device.                    */
 unsigned m2sdr_rfic_stream(struct m2sdr_dev *dev); /* Stream of the device on its RFIC.       */

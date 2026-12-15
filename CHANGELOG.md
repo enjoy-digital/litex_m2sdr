@@ -30,6 +30,9 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 **Autotest: PCIe Lanes Of The Gateware**
 - `autotest.py` takes the expected PCIe link width from the `PCIe Lanes` of `m2sdr_util info` and scales the DMA loopback threshold with it (2.5Gbps per lane): a M.2 board with a x1 or x2 image (the released ones) no longer fails the PCIe speed and DMA loopback checks, which assumed x4.
 
+**FPGA Sensors Of The Board**
+- libm2sdr: `m2sdr_board_register_sensors(board_id, &scale)` for the board IDs `0x80`-`0xff`: `m2sdr_get_fpga_sensors()`, `m2sdr_util info` and SoapySDR give the right temperature and supplies on a board whose FPGA is not a 7-Series. LiteX-M2SDR: unchanged.
+
 **Adding A Board**
 - Manual: Adding a board chapter (board descriptor, RFIC core, capability IDs, register locations, registration and build, libm2sdr backend), with a buildable example board and backend (`doc/examples/`), checked by `test/test_example_board.py`.
 

@@ -1566,14 +1566,13 @@ static void info(void)
     );
 #endif
 #ifdef CSR_XADC_BASE
-    printf("FPGA Temperature : %0.1f °C\n",
-           (double)m2sdr_read32(conn, CSR_XADC_TEMPERATURE_ADDR) * 503.975/4096 - 273.15);
-    printf("FPGA VCC-INT     : %0.2f V\n",
-           (double)m2sdr_read32(conn, CSR_XADC_VCCINT_ADDR) / 4096 * 3);
-    printf("FPGA VCC-AUX     : %0.2f V\n",
-           (double)m2sdr_read32(conn, CSR_XADC_VCCAUX_ADDR) / 4096 * 3);
-    printf("FPGA VCC-BRAM    : %0.2f V\n",
-           (double)m2sdr_read32(conn, CSR_XADC_VCCBRAM_ADDR) / 4096 * 3);
+    struct m2sdr_fpga_sensors sensors;
+    if (m2sdr_get_fpga_sensors(conn, &sensors) == M2SDR_ERR_OK) {
+        printf("FPGA Temperature : %0.1f °C\n", sensors.temperature_c);
+        printf("FPGA VCC-INT     : %0.2f V\n",  sensors.vccint_v);
+        printf("FPGA VCC-AUX     : %0.2f V\n",  sensors.vccaux_v);
+        printf("FPGA VCC-BRAM    : %0.2f V\n",  sensors.vccbram_v);
+    }
 #endif
 #ifdef CSR_ICAP_BASE
     uint32_t status;

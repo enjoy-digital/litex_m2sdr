@@ -38,6 +38,7 @@ static const struct m2sdr_rfic_ops *m2sdr_rfic_backends[M2SDR_RFIC_TYPES];
 #define M2SDR_BOARD_IDS         0x100
 
 static const char *m2sdr_board_names[M2SDR_BOARD_IDS - M2SDR_BOARD_ID_EXTERNAL];
+static const struct m2sdr_fpga_sensors_scale *m2sdr_board_sensors[M2SDR_BOARD_IDS - M2SDR_BOARD_ID_EXTERNAL];
 
 /* RFIC type without a registered backend: the RF calls return M2SDR_ERR_UNSUPPORTED. */
 static const struct m2sdr_rfic_ops m2sdr_rfic_unsupported_ops = {
@@ -160,6 +161,40 @@ const char *m2sdr_board_name(unsigned board_id)
     if (board_id < M2SDR_BOARD_ID_EXTERNAL || board_id >= M2SDR_BOARD_IDS)
         return NULL;
     return m2sdr_board_names[board_id - M2SDR_BOARD_ID_EXTERNAL];
+}
+
+int m2sdr_board_register_sensors(unsigned board_id, const struct m2sdr_fpga_sensors_scale *scale)
+{
+    if (board_id < M2SDR_BOARD_ID_EXTERNAL || board_id >= M2SDR_BOARD_IDS || (scale && scale->full_scale == 0))
+        return M2SDR_ERR_INVAL;
+    m2sdr_board_sensors[board_id - M2SDR_BOARD_ID_EXTERNAL] = scale;
+    return M2SDR_ERR_OK;
+}
+
+void m2sdr_board_scale_sensors(struct m2sdr_dev *dev, uint32_t temperature, uint32_t vccint,
+                               uint32_t vccaux, uint32_t vccbram, struct m2sdr_fpga_sensors *sensors)
+{
+    /* 7-Series XADC. */
+    static const struct m2sdr_fpga_sensors_scale xadc = {
+        .full_scale         = 4096.0,
+        .temperature_scale  = 503.975,
+        .temperature_offset = 273.15,
+        .voltage_scale      = 3.0,
+    };
+    const struct m2sdr_fpga_sensors_scale *scale = NULL;
+    unsigned board_id;
+
+    m2sdr_rfic_ops_get(dev); /* Reads the board register on the first call. */
+    board_id = BOARD_FIELD(dev->board_reg, BOARD_ID);
+    if (board_id >= M2SDR_BOARD_ID_EXTERNAL && board_id < M2SDR_BOARD_IDS)
+        scale = m2sdr_board_sensors[board_id - M2SDR_BOARD_ID_EXTERNAL];
+    if (!scale)
+        scale = &xadc;
+
+    sensors->temperature_c = temperature * scale->temperature_scale / scale->full_scale - scale->temperature_offset;
+    sensors->vccint_v      = vccint  / scale->full_scale * scale->voltage_scale;
+    sensors->vccaux_v      = vccaux  / scale->full_scale * scale->voltage_scale;
+    sensors->vccbram_v     = vccbram / scale->full_scale * scale->voltage_scale;
 }
 
 int m2sdr_board_has_si5351(struct m2sdr_dev *dev)

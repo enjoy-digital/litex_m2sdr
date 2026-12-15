@@ -1993,7 +1993,7 @@ int m2sdr_get_fpga_dna(struct m2sdr_dev *dev, uint64_t *dna)
 #endif
 }
 
-/* Convert raw XADC measurements into engineering units. */
+/* FPGA temperature and supplies, scaled for the board. */
 int m2sdr_get_fpga_sensors(struct m2sdr_dev *dev, struct m2sdr_fpga_sensors *sensors)
 {
     uint32_t temp = 0;
@@ -2014,10 +2014,7 @@ int m2sdr_get_fpga_sensors(struct m2sdr_dev *dev, struct m2sdr_fpga_sensors *sen
     if (m2sdr_reg_read(dev, CSR_XADC_VCCBRAM_ADDR, &vccbram) != 0)
         return M2SDR_ERR_IO;
 
-    sensors->temperature_c = (double)temp * 503.975 / 4096.0 - 273.15;
-    sensors->vccint_v      = (double)vccint  / 4096.0 * 3.0;
-    sensors->vccaux_v      = (double)vccaux  / 4096.0 * 3.0;
-    sensors->vccbram_v     = (double)vccbram / 4096.0 * 3.0;
+    m2sdr_board_scale_sensors(dev, temp, vccint, vccaux, vccbram, sensors);
     return M2SDR_ERR_OK;
 #else
     return M2SDR_ERR_UNSUPPORTED;
