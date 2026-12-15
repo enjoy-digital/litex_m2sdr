@@ -1619,16 +1619,19 @@ static void info(void)
     }
 #endif
 
-    printf("\e[1m[> AD9361 Info:\e[0m\n");
-    printf("---------------\n");
-    m2sdr_ad9361_spi_init(handle, 0);
-    uint16_t product_id = m2sdr_ad9361_spi_read(handle, REG_PRODUCT_ID);
-    bool ad9361_present = (product_id == 0xa);
-    printf("AD9361 Presence    : %s\n", ad9361_present ? "Yes" : "No");
-    if (ad9361_present) {
-        printf("AD9361 Product ID  : %04x \n", product_id);
-        printf("AD9361 Temperature : %0.1f °C\n",
-            (double)DIV_ROUND_CLOSEST(m2sdr_ad9361_spi_read(handle, REG_TEMPERATURE) * 1000000, 1140)/1000);
+    struct m2sdr_rfic_info rfic;
+    if (m2sdr_get_rfic_info(conn, &rfic) == M2SDR_ERR_OK && rfic.type == M2SDR_RFIC_AD9361) {
+        printf("\e[1m[> AD9361 Info:\e[0m\n");
+        printf("---------------\n");
+        m2sdr_ad9361_spi_init(handle, 0);
+        uint16_t product_id = m2sdr_ad9361_spi_read(handle, REG_PRODUCT_ID);
+        bool ad9361_present = (product_id == 0xa);
+        printf("AD9361 Presence    : %s\n", ad9361_present ? "Yes" : "No");
+        if (ad9361_present) {
+            printf("AD9361 Product ID  : %04x \n", product_id);
+            printf("AD9361 Temperature : %0.1f °C\n",
+                (double)DIV_ROUND_CLOSEST(m2sdr_ad9361_spi_read(handle, REG_TEMPERATURE) * 1000000, 1140)/1000);
+        }
     }
 
     printf("\n\e[1m[> Board Time:\e[0m\n");
