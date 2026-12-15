@@ -1167,9 +1167,10 @@ int m2sdr_set_rx_offset(struct m2sdr_dev *dev, uint64_t offset_ns);
  * refclk_ppm_mode=rfic) moves them by one sample at a time, and a jump of more than 2 samples
  * (lost buffers) re-anchors them. The grid restarts at each stream (re)configuration, activation and flush. sample_rate is
  * the RX sample rate of the stream (call again after a sample rate change); 0 (the default)
- * returns the raw header timestamps. The ns time base and the TX path are unchanged: a TX time
+ * returns the raw header timestamps. channels is the number of channels interleaved in the RX
+ * stream (1 in 1T1R, 2 in 2T2R): a buffer of N SC16 words holds N / channels sample times. The ns time base and the TX path are unchanged: a TX time
  * from m2sdr_samples_to_ns() lands within the 10 ns TX time grid of that sample. */
-int m2sdr_set_rx_sample_grid(struct m2sdr_dev *dev, int64_t sample_rate);
+int m2sdr_set_rx_sample_grid(struct m2sdr_dev *dev, int64_t sample_rate, unsigned channels);
 
 /* Exact conversions between a sample index and board time (ns) at sample_rate (Hz), rounded to
  * the nearest: m2sdr_ns_to_samples(m2sdr_samples_to_ns(n, r), r) == n for any n and r <= 1 GHz.
