@@ -2786,6 +2786,10 @@ enum stream_loopback_pace {
 #define STREAM_LOOPBACK_RX_TIMEOUT_MS     200u
 #define STREAM_LOOPBACK_STALL_US      1000000u
 #define LOOPBACK_PROGRESS_MS             1000u
+/* TX buffers per m2sdr_sync_tx() call. Each call sends its samples right away: over USB3 a call
+ * of one buffer is a USB transfer of one buffer, and limits the loopback to ~320 MB/s. Four buffers
+ * fill a USB TX transfer (378 MB/s per direction, above the 369 MB/s of 46.08 MSPS 2T2R). */
+#define LOOPBACK_TX_BATCH_BUFS              4u
 
 static int64_t get_time_us(void)
 {
@@ -2909,6 +2913,21 @@ static uint64_t stream_loopback_rx_observed_delta(struct m2sdr_dev *dev,
     }
 
     return fallback;
+}
+
+/* Buffers of the next TX call: up to LOOPBACK_TX_BATCH_BUFS, within the room left. */
+static unsigned loopback_tx_batch(uint64_t room)
+{
+    return room < LOOPBACK_TX_BATCH_BUFS ? (unsigned)room : LOOPBACK_TX_BATCH_BUFS;
+}
+
+/* The TX window is full when it has no room for a whole batch: refilling it one buffer at a time,
+ * as each buffer comes back, would make calls of one buffer. */
+static bool loopback_tx_window_full(uint64_t outstanding, uint64_t target)
+{
+    uint64_t batch = target < LOOPBACK_TX_BATCH_BUFS ? target : LOOPBACK_TX_BATCH_BUFS;
+
+    return outstanding + batch > target;
 }
 
 static void loopback_print_compact_progress(double gbps,
@@ -3108,7 +3127,7 @@ static int stream_loopback_test(int data_width,
         return 1;
     }
 
-    tx_buf = aligned_alloc(64, M2SDR_BUFFER_BYTES);
+    tx_buf = aligned_alloc(64, LOOPBACK_TX_BATCH_BUFS * M2SDR_BUFFER_BYTES);
     rx_buf = aligned_alloc(64, M2SDR_BUFFER_BYTES);
     if (!tx_buf || !rx_buf) {
         fprintf(stderr, "buffer allocation failed\n");
@@ -3167,14 +3186,17 @@ static int stream_loopback_test(int data_width,
     start_us = get_time_us();
     last_progress_us = start_us;
 
-    for (unsigned n = 0; n < prefill_buffers; n++) {
-        stream_write_pn_data((uint32_t *)tx_buf, words_per_buf, &seed_wr, mask);
-        rc = m2sdr_sync_tx(dev, tx_buf, samples_per_buf, NULL, 1000);
+    while (tx_buffers < prefill_buffers) {
+        unsigned n = loopback_tx_batch(prefill_buffers - tx_buffers);
+
+        for (unsigned b = 0; b < n; b++)
+            stream_write_pn_data((uint32_t *)tx_buf + b * words_per_buf, words_per_buf, &seed_wr, mask);
+        rc = m2sdr_sync_tx(dev, tx_buf, n * samples_per_buf, NULL, 1000);
         if (rc != M2SDR_ERR_OK) {
             fprintf(stderr, "m2sdr_sync_tx prefill failed: %s\n", m2sdr_strerror(rc));
             goto cleanup_disable_loopback;
         }
-        tx_buffers++;
+        tx_buffers += n;
     }
 
 #ifdef USE_LITEETH
@@ -3200,21 +3222,23 @@ static int stream_loopback_test(int data_width,
         uint64_t rx_pending = tx_buffers > rx_buffers ? tx_buffers - rx_buffers : 0;
         uint64_t tx_target = (pace == STREAM_LOOPBACK_PACE_RX) ? prefill_buffers : window;
 
-        while (outstanding < tx_target) {
+        while (!loopback_tx_window_full(outstanding, tx_target)) {
+            unsigned n = loopback_tx_batch(tx_target - outstanding);
             int rc;
 
             if (pace == STREAM_LOOPBACK_PACE_RATE)
                 stream_loopback_rate_wait(start_us, tx_buffers, samples_per_buf, sample_rate);
 
-            stream_write_pn_data((uint32_t *)tx_buf, words_per_buf, &seed_wr, mask);
-            rc = m2sdr_sync_tx(dev, tx_buf, samples_per_buf, NULL, 1000);
+            for (unsigned b = 0; b < n; b++)
+                stream_write_pn_data((uint32_t *)tx_buf + b * words_per_buf, words_per_buf, &seed_wr, mask);
+            rc = m2sdr_sync_tx(dev, tx_buf, n * samples_per_buf, NULL, 1000);
             if (rc != M2SDR_ERR_OK) {
                 fprintf(stderr, "m2sdr_sync_tx failed: %s\n", m2sdr_strerror(rc));
                 goto cleanup_disable_loopback;
             }
-            tx_buffers++;
-            outstanding++;
-            rx_pending++;
+            tx_buffers += n;
+            outstanding += n;
+            rx_pending += n;
             did_work = 1;
 
             if (pace == STREAM_LOOPBACK_PACE_RATE)
@@ -3222,7 +3246,8 @@ static int stream_loopback_test(int data_width,
         }
 
         if (rx_pending > 0) {
-            int timeout_ms = (pace == STREAM_LOOPBACK_PACE_RX || outstanding >= tx_target) ? 1000 : 0;
+            int timeout_ms = (pace == STREAM_LOOPBACK_PACE_RX ||
+                loopback_tx_window_full(outstanding, tx_target)) ? 1000 : 0;
             int rc = m2sdr_sync_rx(dev, rx_buf, samples_per_buf, NULL, timeout_ms);
             if (rc == M2SDR_ERR_OK) {
                 uint32_t errors;
@@ -3264,7 +3289,7 @@ static int stream_loopback_test(int data_width,
             } else if (rc != M2SDR_ERR_TIMEOUT) {
                 fprintf(stderr, "m2sdr_sync_rx failed: %s\n", m2sdr_strerror(rc));
                 goto cleanup_disable_loopback;
-            } else if (outstanding >= tx_target) {
+            } else if (loopback_tx_window_full(outstanding, tx_target)) {
                 fprintf(stderr, "m2sdr_sync_rx failed: timeout with TX window full\n");
                 goto cleanup_disable_loopback;
             } else if ((get_time_us() - last_progress_us) > 1000000) {
@@ -3472,7 +3497,9 @@ static int eth_rfic_rx_sweep(int duration)
 #define RFIC_LOOPBACK_SEARCH_LANES   1024u
 #define RFIC_LOOPBACK_LANES_PER_WORD    4u
 #define RFIC_LOOPBACK_MAX_DELAY_BUFS  128u
-#define RFIC_LOOPBACK_SEARCH_BUFS     128u
+/* RX lag searched for the TX pattern: TX window, gateware FIFOs and the RX backlog of the host
+ * (~100 buffers measured over USB3 at 46.08 MSPS 2T2R, where the host has a 2% margin). */
+#define RFIC_LOOPBACK_SEARCH_BUFS     512u
 #define RFIC_LOOPBACK_PREFILL_BUFS     STREAM_LOOPBACK_PREFILL_BUFS
 #define RFIC_DATA_LOOPBACK_PREFILL_BUFS  STREAM_LOOPBACK_PREFILL_BUFS
 #define RFIC_LOOPBACK_DRAIN_BUFS      256u
@@ -3672,7 +3699,7 @@ static int rfic_loopback_test(int duration,
         return 1;
     }
 
-    tx_buf = aligned_alloc(64, M2SDR_BUFFER_BYTES);
+    tx_buf = aligned_alloc(64, LOOPBACK_TX_BATCH_BUFS * M2SDR_BUFFER_BYTES);
     rx_buf = aligned_alloc(64, M2SDR_BUFFER_BYTES);
     if (!tx_buf || !rx_buf) {
         fprintf(stderr, "buffer allocation failed\n");
@@ -3770,14 +3797,17 @@ static int rfic_loopback_test(int duration,
     }
 
     if (prefill_buffers > 0) {
-        for (unsigned n = 0; n < prefill_buffers; n++) {
-            rfic_loopback_fill(tx_buf, lanes_per_buf, &lane_wr, run_seed);
-            rc = m2sdr_sync_tx(dev, tx_buf, samples_per_buf, NULL, 1000);
+        while (tx_buffers < prefill_buffers) {
+            unsigned n = loopback_tx_batch(prefill_buffers - tx_buffers);
+
+            for (unsigned b = 0; b < n; b++)
+                rfic_loopback_fill(tx_buf + b * lanes_per_buf, lanes_per_buf, &lane_wr, run_seed);
+            rc = m2sdr_sync_tx(dev, tx_buf, n * samples_per_buf, NULL, 1000);
             if (rc != M2SDR_ERR_OK) {
                 fprintf(stderr, "m2sdr_sync_tx prefill failed: %s\n", m2sdr_strerror(rc));
                 goto cleanup_disable_loopback;
             }
-            tx_buffers++;
+            tx_buffers += n;
         }
     }
 
@@ -3808,23 +3838,26 @@ static int rfic_loopback_test(int duration,
         if (pace == STREAM_LOOPBACK_PACE_RX && restart_refilling)
             tx_target = restart_window;
 
-        while (outstanding < tx_target) {
+        while (!loopback_tx_window_full(outstanding, tx_target)) {
+            unsigned n = loopback_tx_batch(tx_target - outstanding);
+
             if (pace == STREAM_LOOPBACK_PACE_RATE && tx_buffers >= prefill_buffers) {
                 uint64_t paced_tx_buffers = tx_buffers - prefill_buffers + 1;
                 stream_loopback_rate_wait(start_us, paced_tx_buffers, stream_words_per_buf, sample_rate);
             }
-            rfic_loopback_fill(tx_buf, lanes_per_buf, &lane_wr, run_seed);
-            rc = m2sdr_sync_tx(dev, tx_buf, samples_per_buf, NULL, 1000);
+            for (unsigned b = 0; b < n; b++)
+                rfic_loopback_fill(tx_buf + b * lanes_per_buf, lanes_per_buf, &lane_wr, run_seed);
+            rc = m2sdr_sync_tx(dev, tx_buf, n * samples_per_buf, NULL, 1000);
             if (rc != M2SDR_ERR_OK) {
                 fprintf(stderr, "m2sdr_sync_tx failed: %s\n", m2sdr_strerror(rc));
                 goto cleanup_disable_loopback;
             }
-            tx_buffers++;
-            outstanding++;
+            tx_buffers += n;
+            outstanding += n;
             did_work = 1;
         }
 
-        if (restart_refilling && outstanding >= tx_target) {
+        if (restart_refilling && loopback_tx_window_full(outstanding, tx_target)) {
             restart_refilling = false;
             restart_waiting = true;
         }
