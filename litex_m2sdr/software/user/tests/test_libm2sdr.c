@@ -894,26 +894,35 @@ static int test_rx_sample_grid(void)
         return 1;
     if (m2sdr_samples_to_ns(5, 0) != 0 || m2sdr_ns_to_samples(5, -1) != 0)
         return 1;
-    if (m2sdr_set_rx_sample_grid(NULL, 30720000) != M2SDR_ERR_INVAL)
+    if (m2sdr_set_rx_sample_grid(NULL, 30720000, 1) != M2SDR_ERR_INVAL)
         return 1;
 
-    /* Stamps of 2044-sample buffers at 30.72 MSPS, with +-15 ns of jitter (as measured on the
-     * hardware), with and without a 4 ppb drift of the board time, then a lost buffer. */
-    for (int drift = 0; drift <= 1; drift++) {
+    memset(&dev, 0, sizeof(dev));
+    if (m2sdr_set_rx_sample_grid(&dev, 30720000, 0) != M2SDR_ERR_RANGE ||
+        m2sdr_set_rx_sample_grid(&dev, 30720000, 3) != M2SDR_ERR_RANGE)
+        return 1;
+
+    /* Stamps of 2044-word buffers at 30.72 MSPS (2044 sample times in 1T1R, 1022 in 2T2R), with
+     * +-15 ns of jitter (as measured on the hardware), with and without a 4 ppb drift of the board
+     * time, then a lost buffer. */
+    for (int run = 0; run < 4; run++) {
+        const int drift = run & 1;
+        const unsigned channels = (run & 2) ? 2 : 1;
         const int64_t rate = 30720000;
-        const unsigned n = 2044;
+        const unsigned words = 2044;
+        const unsigned n = words / channels;
         uint32_t lfsr = 0xace1u;
         int64_t prev_tick = -1, back = 0, fwd = 0;
         memset(&dev, 0, sizeof(dev));
-        if (m2sdr_set_rx_sample_grid(&dev, rate) != M2SDR_ERR_OK)
+        if (m2sdr_set_rx_sample_grid(&dev, rate, channels) != M2SDR_ERR_OK)
             return 1;
-        for (int64_t b = 0; b < 1800000; b++) {     /* 120 s */
+        for (int64_t b = 0; b < 1800000 * (int64_t)channels; b++) {     /* 120 s */
             double ideal = 1e12 + (double)(b * n) * 1e9 / (double)rate;
             if (drift)
                 ideal *= 1.0 + 4e-9;
             lfsr = (lfsr >> 1) ^ (-(lfsr & 1u) & 0xb400u);
             uint64_t hw = (uint64_t)(ideal + (double)(lfsr % 31) - 15.0);
-            int64_t tick = m2sdr_ns_to_samples((int64_t)m2sdr_rx_grid_stamp(&dev, hw, n), rate);
+            int64_t tick = m2sdr_ns_to_samples((int64_t)m2sdr_rx_grid_stamp(&dev, hw, words), rate);
             if (prev_tick >= 0) {
                 if (tick < prev_tick)
                     back++;
@@ -928,7 +937,7 @@ static int test_rx_sample_grid(void)
         /* A lost buffer re-anchors the grid on the hardware time. */
         {
             uint64_t hw = (uint64_t)m2sdr_samples_to_ns(dev.rx_grid_next + n, rate);
-            int64_t tick = m2sdr_ns_to_samples((int64_t)m2sdr_rx_grid_stamp(&dev, hw, n), rate);
+            int64_t tick = m2sdr_ns_to_samples((int64_t)m2sdr_rx_grid_stamp(&dev, hw, words), rate);
             if (tick != prev_tick + (int64_t)n)
                 return 1;
         }

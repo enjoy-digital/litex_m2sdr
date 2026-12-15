@@ -19,7 +19,7 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
 **libm2sdr: Sample-Exact RX Timestamps**
-- `m2sdr_set_rx_sample_grid(dev, rate)`: `m2sdr_sync_rx()` returns timestamps on the sample grid (whole sample periods advancing with the samples delivered), like the SoapySDR driver. Raw header stamps jitter by about half a sample against the sample clock, and with `refclk_ppm_mode=rfic` the board time drifts by a few ppb (the AD9361 baseband PLL and the Q8.24 time increment both round the trim): rounded to samples they gave up to ~7,900 off-by-one indexes per second at 30.72 MSPS. The grid follows the hardware time through a filtered difference with hysteresis (one-sample steps for a drift, re-anchoring after lost buffers). Off by default.
+- `m2sdr_set_rx_sample_grid(dev, rate, channels)`: `m2sdr_sync_rx()` returns timestamps on the sample grid (whole sample periods advancing with the samples delivered), like the SoapySDR driver. Raw header stamps jitter by about half a sample against the sample clock, and with `refclk_ppm_mode=rfic` the board time drifts by a few ppb (the AD9361 baseband PLL and the Q8.24 time increment both round the trim): rounded to samples they gave up to ~7,900 off-by-one indexes per second at 30.72 MSPS. The grid follows the hardware time through a filtered difference with hysteresis (one-sample steps for a drift, re-anchoring after lost buffers). Off by default.
 - `m2sdr_samples_to_ns()` / `m2sdr_ns_to_samples()`: exact conversions between sample indexes and board time (128-bit arithmetic).
 
 **Ethernet RDMA (RoCEv2) Sample Streams**

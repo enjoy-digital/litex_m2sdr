@@ -2266,7 +2266,8 @@ int64_t m2sdr_ns_to_samples(int64_t time_ns, int64_t sample_rate)
     return m2sdr_div_round_i128((__int128)time_ns * sample_rate, 1000000000);
 }
 
-/* Time of an RX buffer of 'samples' samples whose header holds 'hw_ns', on the sample grid.
+/* Time of an RX buffer of 'words' stream words whose header holds 'hw_ns', on the sample grid
+ * (a word is one channel's I/Q pair: words / channels sample times).
  *
  * The stamps jitter by up to about half a sample against the sample clock (they are taken in the
  * board clock domain), and the board time can drift by a few ppb against the sample clock (with
@@ -2274,11 +2275,12 @@ int64_t m2sdr_ns_to_samples(int64_t time_ns, int64_t sample_rate)
  * trim). So the grid follows a filtered difference: a drift moves it by one sample when the
  * average reaches 3/4 of a sample (hysteresis: the jitter alone never moves it, nor back). A jump of more than 2 samples (lost
  * buffers) re-anchors it at once. */
-uint64_t m2sdr_rx_grid_stamp(struct m2sdr_dev *dev, uint64_t hw_ns, unsigned samples)
+uint64_t m2sdr_rx_grid_stamp(struct m2sdr_dev *dev, uint64_t hw_ns, unsigned words)
 {
     const int64_t rate = dev->rx_grid_rate;
     if (rate <= 0)
         return hw_ns;
+    const unsigned samples = words / (dev->rx_grid_channels ? dev->rx_grid_channels : 1);
     const double period_ns = 1e9 / (double)rate;
     if (dev->rx_grid_valid) {
         const double diff = (double)((int64_t)hw_ns - m2sdr_samples_to_ns(dev->rx_grid_next, rate));
@@ -2307,13 +2309,14 @@ uint64_t m2sdr_rx_grid_stamp(struct m2sdr_dev *dev, uint64_t hw_ns, unsigned sam
     return time_ns;
 }
 
-int m2sdr_set_rx_sample_grid(struct m2sdr_dev *dev, int64_t sample_rate)
+int m2sdr_set_rx_sample_grid(struct m2sdr_dev *dev, int64_t sample_rate, unsigned channels)
 {
     if (!dev)
         return M2SDR_ERR_INVAL;
-    if (sample_rate < 0 || sample_rate > 1000000000)
+    if (sample_rate < 0 || sample_rate > 1000000000 || channels < 1 || channels > 2)
         return M2SDR_ERR_RANGE;
-    dev->rx_grid_rate  = sample_rate;
+    dev->rx_grid_rate     = sample_rate;
+    dev->rx_grid_channels = channels;
     dev->rx_grid_valid = 0;
     dev->rx_grid_next  = 0;
     dev->rx_grid_steps = 0;
