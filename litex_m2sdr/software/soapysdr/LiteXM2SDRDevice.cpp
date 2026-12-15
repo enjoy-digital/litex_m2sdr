@@ -2882,6 +2882,9 @@ bool SoapyLiteXM2SDR::referenceLocked(void) const
 std::vector<std::string> SoapyLiteXM2SDR::listSensors(
     const int /*direction*/,
     const size_t /*channel*/) const {
+    /* Registers of the AD9361: not on the boards with another RFIC. */
+    if (usesRficBackend())
+        return {};
     return {"lo_locked"};
 }
 
@@ -2905,7 +2908,7 @@ std::string SoapyLiteXM2SDR::readSensor(
     const int direction,
     const size_t /*channel*/,
     const std::string &key) const {
-    if (key == "lo_locked") {
+    if (key == "lo_locked" && !usesRficBackend()) {
         /* Both channels share the AD9361 RX/TX synthesizers. */
         uint16_t reg = (direction == SOAPY_SDR_RX) ?
             REG_RX_CP_OVERRANGE_VCO_LOCK : REG_TX_CP_OVERRANGE_VCO_LOCK;
@@ -2926,7 +2929,8 @@ std::vector<std::string> SoapyLiteXM2SDR::listSensors(void) const {
     sensors.push_back("fpga_vccaux");
     sensors.push_back("fpga_vccbram");
 #endif
-    sensors.push_back("ad9361_temp");
+    if (!usesRficBackend())
+        sensors.push_back("ad9361_temp");
     sensors.push_back("ref_locked");
     if (has_eth_ptp_support(_dev)) {
         sensors.push_back("ptp_locked");
