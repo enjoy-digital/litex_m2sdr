@@ -18,6 +18,10 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**libm2sdr: Sample-Exact RX Timestamps**
+- `m2sdr_set_rx_sample_grid(dev, rate)`: `m2sdr_sync_rx()` returns timestamps on the sample grid (whole sample periods advancing with the samples delivered), like the SoapySDR driver. Raw header stamps jitter by about half a sample against the sample clock, and with `refclk_ppm_mode=rfic` the board time drifts by a few ppb (the AD9361 baseband PLL and the Q8.24 time increment both round the trim): rounded to samples they gave up to ~7,900 off-by-one indexes per second at 30.72 MSPS. The grid follows the hardware time through a filtered difference with hysteresis (one-sample steps for a drift, re-anchoring after lost buffers). Off by default.
+- `m2sdr_samples_to_ns()` / `m2sdr_ns_to_samples()`: exact conversions between sample indexes and board time (128-bit arithmetic).
+
 **Ethernet RDMA (RoCEv2) Sample Streams**
 - Gateware: `--with-eth-rdma` adds the RoCEv2 streamer of LiteEth next to the raw UDP streamers (`eth_rdma`, capability bits `eth_rdma`/`eth_rdma_tx_rc`): RX frames as Unreliable Connection SEND messages, TX on a Reliable Connection (`--eth-rdma-tx-mode=rc`, default: RNR NAK flow control on the TX FIFO, no host pacing, nothing dropped) or an Unreliable Connection (`uc`); `--eth-rdma-mtu`.
 - Software: RDMA stream backend in `libm2sdr` when libibverbs is found (`make RDMA=0` leaves it out; SoapySDR `ENABLE_LITEETH_RDMA`), selected with `m2sdr_liteeth_set_rdma()` or `M2SDR_ETH_RDMA=1`; registers stay on Etherbone. `m2sdr_rdma_test` (stream loopback and RX checks on the verbs helper `libliteeth/liteeth_rdma.c`).

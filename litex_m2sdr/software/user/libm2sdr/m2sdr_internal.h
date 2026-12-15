@@ -98,6 +98,12 @@ struct m2sdr_dev {
     unsigned tx_timeout_ms;
     int64_t rx_user_count;
     int64_t rx_release_count;
+    /* RX sample grid (m2sdr_set_rx_sample_grid()): 0 = off, else the sample rate (Hz). */
+    int64_t rx_grid_rate;
+    int     rx_grid_valid;           /* rx_grid_next holds a position (else taken from the next stamp). */
+    int64_t rx_grid_next;            /* Sample index of the first sample of the next RX buffer. */
+    double  rx_grid_err;             /* Filtered hardware time minus grid time (ns). */
+    uint64_t rx_grid_steps;          /* Grid moves since the last (re)start: drift steps and re-anchors. */
     int64_t tx_user_count;
     /* Zero-copy PCIe TX: the buffers [tx_clean_count, tx_user_count) were written and are not
      * cleared yet. See m2sdr_tx_ring_clean(). */
@@ -183,5 +189,9 @@ int m2sdr_log_is_enabled(void);
 void m2sdr_log_printf(const char *fmt, ...);
 
 int m2sdr_test_parse_identifier(const char *id, uint16_t *port_out);
+
+/* RX sample grid (m2sdr_stream.c): time on the sample grid of a buffer of 'samples' samples whose
+ * header holds hw_ns. Internal, exposed for the unit tests. */
+uint64_t m2sdr_rx_grid_stamp(struct m2sdr_dev *dev, uint64_t hw_ns, unsigned samples);
 
 #endif /* M2SDR_INTERNAL_H */

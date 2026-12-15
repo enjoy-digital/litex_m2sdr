@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <time.h>
 
 #include "config.h"
@@ -1233,6 +1234,8 @@ int m2sdr_sync_config(struct m2sdr_dev *dev,
                       unsigned num_transfers,
                       unsigned timeout_ms)
 {
+    if (dev)
+        dev->rx_grid_valid = 0; /* The RX sample grid restarts from the next stamp. */
     (void)num_transfers;
     if (!dev)
         return M2SDR_ERR_INVAL;
@@ -1752,6 +1755,7 @@ int m2sdr_stream_activate(struct m2sdr_dev *dev, enum m2sdr_direction direction)
 {
     if (!dev)
         return M2SDR_ERR_INVAL;
+    dev->rx_grid_valid = 0; /* The RX sample grid restarts from the next stamp. */
     if (direction != M2SDR_RX && direction != M2SDR_TX)
         return M2SDR_ERR_INVAL;
 
@@ -2240,6 +2244,82 @@ static int m2sdr_liteeth_wait_rx_buffer(struct m2sdr_dev *dev,
     return M2SDR_ERR_TIMEOUT;
 }
 
+/* Sample grid helpers (see m2sdr_set_rx_sample_grid() in m2sdr.h). */
+static int64_t m2sdr_div_round_i128(__int128 num, __int128 den)
+{
+    if (num >= 0)
+        return (int64_t)((num + den / 2) / den);
+    return -(int64_t)((-num + den / 2) / den);
+}
+
+int64_t m2sdr_samples_to_ns(int64_t samples, int64_t sample_rate)
+{
+    if (sample_rate <= 0)
+        return 0;
+    return m2sdr_div_round_i128((__int128)samples * 1000000000, sample_rate);
+}
+
+int64_t m2sdr_ns_to_samples(int64_t time_ns, int64_t sample_rate)
+{
+    if (sample_rate <= 0)
+        return 0;
+    return m2sdr_div_round_i128((__int128)time_ns * sample_rate, 1000000000);
+}
+
+/* Time of an RX buffer of 'samples' samples whose header holds 'hw_ns', on the sample grid.
+ *
+ * The stamps jitter by up to about half a sample against the sample clock (they are taken in the
+ * board clock domain), and the board time can drift by a few ppb against the sample clock (with
+ * refclk_ppm_mode=rfic, the AD9361 baseband PLL and the board time increment both round the
+ * trim). So the grid follows a filtered difference: a drift moves it by one sample when the
+ * average reaches 3/4 of a sample (hysteresis: the jitter alone never moves it, nor back). A jump of more than 2 samples (lost
+ * buffers) re-anchors it at once. */
+uint64_t m2sdr_rx_grid_stamp(struct m2sdr_dev *dev, uint64_t hw_ns, unsigned samples)
+{
+    const int64_t rate = dev->rx_grid_rate;
+    if (rate <= 0)
+        return hw_ns;
+    const double period_ns = 1e9 / (double)rate;
+    if (dev->rx_grid_valid) {
+        const double diff = (double)((int64_t)hw_ns - m2sdr_samples_to_ns(dev->rx_grid_next, rate));
+        if (fabs(diff) > 2.0 * period_ns) {
+            dev->rx_grid_valid = 0;
+        } else {
+            dev->rx_grid_err += (diff - dev->rx_grid_err) / 32.0;
+            /* 3/4 of a sample: after a step the error sits at -1/4, well away from stepping back. */
+            if (fabs(dev->rx_grid_err) > 0.75 * period_ns) {
+                const int64_t step = llround(dev->rx_grid_err / period_ns);
+                dev->rx_grid_next += step;
+                dev->rx_grid_err  -= (double)step * period_ns;
+                dev->rx_grid_steps++;
+            }
+        }
+    }
+    if (!dev->rx_grid_valid) {
+        if (dev->rx_grid_next || dev->rx_grid_steps)
+            dev->rx_grid_steps++;
+        dev->rx_grid_next  = m2sdr_ns_to_samples((int64_t)hw_ns, rate);
+        dev->rx_grid_err   = (double)((int64_t)hw_ns - m2sdr_samples_to_ns(dev->rx_grid_next, rate));
+        dev->rx_grid_valid = 1;
+    }
+    uint64_t time_ns = (uint64_t)m2sdr_samples_to_ns(dev->rx_grid_next, rate);
+    dev->rx_grid_next += samples;
+    return time_ns;
+}
+
+int m2sdr_set_rx_sample_grid(struct m2sdr_dev *dev, int64_t sample_rate)
+{
+    if (!dev)
+        return M2SDR_ERR_INVAL;
+    if (sample_rate < 0 || sample_rate > 1000000000)
+        return M2SDR_ERR_RANGE;
+    dev->rx_grid_rate  = sample_rate;
+    dev->rx_grid_valid = 0;
+    dev->rx_grid_next  = 0;
+    dev->rx_grid_steps = 0;
+    return M2SDR_ERR_OK;
+}
+
 int m2sdr_sync_rx(struct m2sdr_dev *dev,
                   void *samples,
                   unsigned num_samples,
@@ -2272,12 +2352,15 @@ int m2sdr_sync_rx(struct m2sdr_dev *dev,
                 to_copy = total_bytes - copied;
             if (dev->rx_header_enable) {
                 uint64_t ts = 0;
-                /* Keep the first buffer's timestamp: it corresponds to the
-                 * first sample of the block returned to the caller. */
-                if (meta && !(meta->flags & M2SDR_META_FLAG_HAS_TIME) &&
-                    m2sdr_parse_dma_header((const uint8_t *)buf, &ts)) {
-                    meta->timestamp = ts;
-                    meta->flags |= M2SDR_META_FLAG_HAS_TIME;
+                if (m2sdr_parse_dma_header((const uint8_t *)buf, &ts)) {
+                    /* Every buffer advances the sample grid (the whole buffer is consumed). */
+                    ts = m2sdr_rx_grid_stamp(dev, ts, (m2sdr_dma_buffer_bytes(dev, M2SDR_RX) - M2SDR_DMA_HEADER_SIZE) / sample_sz);
+                    /* Keep the first buffer's timestamp: it corresponds to the
+                     * first sample of the block returned to the caller. */
+                    if (meta && !(meta->flags & M2SDR_META_FLAG_HAS_TIME)) {
+                        meta->timestamp = ts;
+                        meta->flags |= M2SDR_META_FLAG_HAS_TIME;
+                    }
                 }
             }
             memcpy((uint8_t *)samples + copied, buf + payload_off, to_copy);
@@ -2303,12 +2386,15 @@ int m2sdr_sync_rx(struct m2sdr_dev *dev,
                 to_copy = total_bytes - copied;
             if (dev->rx_header_enable) {
                 uint64_t ts = 0;
-                /* Keep the first buffer's timestamp: it corresponds to the
-                 * first sample of the block returned to the caller. */
-                if (meta && !(meta->flags & M2SDR_META_FLAG_HAS_TIME) &&
-                    m2sdr_parse_dma_header(buf, &ts)) {
-                    meta->timestamp = ts;
-                    meta->flags |= M2SDR_META_FLAG_HAS_TIME;
+                if (m2sdr_parse_dma_header(buf, &ts)) {
+                    /* Every buffer advances the sample grid (the whole buffer is consumed). */
+                    ts = m2sdr_rx_grid_stamp(dev, ts, (DMA_BUFFER_SIZE - M2SDR_DMA_HEADER_SIZE) / sample_sz);
+                    /* Keep the first buffer's timestamp: it corresponds to the
+                     * first sample of the block returned to the caller. */
+                    if (meta && !(meta->flags & M2SDR_META_FLAG_HAS_TIME)) {
+                        meta->timestamp = ts;
+                        meta->flags |= M2SDR_META_FLAG_HAS_TIME;
+                    }
                 }
             }
             memcpy((uint8_t *)samples + copied, buf + payload_off, to_copy);
@@ -2327,10 +2413,12 @@ int m2sdr_sync_rx(struct m2sdr_dev *dev,
                 to_copy = total_bytes - copied;
             if (dev->rx_header_enable) {
                 uint64_t ts = 0;
-                if (meta && !(meta->flags & M2SDR_META_FLAG_HAS_TIME) &&
-                    m2sdr_parse_dma_header(buf, &ts)) {
-                    meta->timestamp = ts;
-                    meta->flags |= M2SDR_META_FLAG_HAS_TIME;
+                if (m2sdr_parse_dma_header(buf, &ts)) {
+                    ts = m2sdr_rx_grid_stamp(dev, ts, (m2sdr_dma_buffer_bytes(dev, M2SDR_RX) - M2SDR_DMA_HEADER_SIZE) / sample_sz);
+                    if (meta && !(meta->flags & M2SDR_META_FLAG_HAS_TIME)) {
+                        meta->timestamp = ts;
+                        meta->flags |= M2SDR_META_FLAG_HAS_TIME;
+                    }
                 }
             }
             memcpy((uint8_t *)samples + copied, buf + payload_off, to_copy);
@@ -2348,6 +2436,7 @@ int m2sdr_sync_rx_flush(struct m2sdr_dev *dev)
 {
     if (!dev)
         return M2SDR_ERR_INVAL;
+    dev->rx_grid_valid = 0; /* The RX sample grid restarts from the next stamp. */
     if (!dev->rx_configured)
         return M2SDR_ERR_STATE;
 
