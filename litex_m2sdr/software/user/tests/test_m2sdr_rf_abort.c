@@ -637,12 +637,46 @@ static void fake_close(struct m2sdr_dev *d)
     backend_closes++;
 }
 
+static const char *fake_antenna = "AUTO";
+
+static const char *const *fake_list_antennas(struct m2sdr_dev *d, enum m2sdr_direction direction)
+{
+    static const char *const names[] = {"AUTO", "HIGH", NULL};
+
+    (void)d;
+    return direction == M2SDR_RX ? names : NULL;
+}
+
+static int fake_set_antenna(struct m2sdr_dev *d, enum m2sdr_direction direction, unsigned channel,
+                            const char *name)
+{
+    (void)d;
+    (void)channel;
+    if (direction != M2SDR_RX || strcmp(name, "HIGH") != 0)
+        return M2SDR_ERR_INVAL;
+    fake_antenna = "HIGH";
+    return M2SDR_ERR_OK;
+}
+
+static int fake_get_antenna(struct m2sdr_dev *d, enum m2sdr_direction direction, unsigned channel,
+                            const char **name)
+{
+    (void)d;
+    (void)direction;
+    (void)channel;
+    *name = fake_antenna;
+    return M2SDR_ERR_OK;
+}
+
 static const struct m2sdr_rfic_ops fake_ops = {
     .name          = "Fake",
     .apply_config  = fake_apply_config,
     .close         = fake_close,
     .get_info      = fake_get_info,
     .set_frequency = fake_set_frequency,
+    .list_antennas = fake_list_antennas,
+    .set_antenna   = fake_set_antenna,
+    .get_antenna   = fake_get_antenna,
 };
 
 static uint32_t board_value(unsigned board_id, unsigned rfic_type)
@@ -657,6 +691,7 @@ static uint32_t board_value(unsigned board_id, unsigned rfic_type)
 static int test_rfic_backends(void)
 {
     static const struct call no_bring_up = { .brings_up = true };
+    const char *antenna = NULL;
     struct m2sdr_rfic_info info;
 
     if (m2sdr_rfic_register(M2SDR_RFIC_AD9361, &fake_ops) != M2SDR_ERR_INVAL ||
@@ -672,6 +707,13 @@ static int test_rfic_backends(void)
         backend_calls != 2 || xfers != 0)
         return 1;
     if (set_sample_rate(&dev) != M2SDR_ERR_UNSUPPORTED || xfers != 0)
+        return 1;
+    if (strcmp(m2sdr_list_antennas(&dev, M2SDR_RX)[1], "HIGH") != 0 ||
+        m2sdr_list_antennas(&dev, M2SDR_TX) != NULL ||
+        m2sdr_set_antenna(&dev, M2SDR_RX, 0, NULL) != M2SDR_ERR_INVAL ||
+        m2sdr_set_antenna(&dev, M2SDR_RX, 0, "LOW") != M2SDR_ERR_INVAL ||
+        m2sdr_set_antenna(&dev, M2SDR_RX, 0, "HIGH") != M2SDR_ERR_OK ||
+        m2sdr_get_antenna(&dev, M2SDR_RX, 0, &antenna) != M2SDR_ERR_OK || strcmp(antenna, "HIGH") != 0)
         return 1;
     if (m2sdr_get_rfic_info(&dev, &info) != M2SDR_ERR_OK || info.type != M2SDR_RFIC_EXTERNAL ||
         strcmp(info.name, "Fake") != 0 || info.board_id != 0x80 || info.rx_channels != 4 ||
@@ -692,7 +734,9 @@ static int test_rfic_backends(void)
     /* LiteX-M2SDR: AD9361 code. */
     if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK || bring_up(&dev) != M2SDR_ERR_OK || xfers == 0 ||
         m2sdr_get_rfic_info(&dev, &info) != M2SDR_ERR_OK || info.type != M2SDR_RFIC_AD9361 ||
-        info.sample_bits != 12 || !info.rx_agc || info.sample_rate_count != 0)
+        info.sample_bits != 12 || !info.rx_agc || info.sample_rate_count != 0 ||
+        m2sdr_list_antennas(&dev, M2SDR_RX) != NULL ||
+        m2sdr_set_antenna(&dev, M2SDR_RX, 0, "A") != M2SDR_ERR_UNSUPPORTED)
         return 1;
     return m2sdr_rfic_register(M2SDR_RFIC_EXTERNAL, NULL);
 }

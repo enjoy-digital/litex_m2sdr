@@ -1224,6 +1224,15 @@ SoapyLiteXM2SDR::SoapyLiteXM2SDR(const SoapySDR::Kwargs &args)
         !antenna_allowed(_tx_antennas, _tx_stream.antenna[1])) {
         throw std::runtime_error("Invalid TX antenna selection");
     }
+    if (usesRficBackend() && _rficBackendOwner) {
+        for (unsigned i = 0; i < 2; i++) {
+            if ((_rx_stream.antenna[i] != _rx_antennas[0] &&
+                 m2sdr_set_antenna(_dev, M2SDR_RX, i, _rx_stream.antenna[i].c_str()) != M2SDR_ERR_OK) ||
+                (_tx_stream.antenna[i] != _tx_antennas[0] &&
+                 m2sdr_set_antenna(_dev, M2SDR_TX, i, _tx_stream.antenna[i].c_str()) != M2SDR_ERR_OK))
+                throw std::runtime_error("Antenna selection failed");
+        }
+    }
 
     _boardId = board_id;
     board_users[_boardId]++;
@@ -1235,10 +1244,23 @@ SoapyLiteXM2SDR::SoapyLiteXM2SDR(const SoapySDR::Kwargs &args)
  *                                          Destructor
  **************************************************************************************************/
 
+/* Antennas of the backend, "A" for an RFIC with one RF port per channel. */
+std::vector<std::string> SoapyLiteXM2SDR::rficBackendAntennas(int direction) const
+{
+    std::vector<std::string> antennas;
+    const char *const *names = m2sdr_list_antennas(_dev, direction == SOAPY_SDR_TX ? M2SDR_TX : M2SDR_RX);
+
+    for (; names && *names; names++)
+        antennas.push_back(*names);
+    if (antennas.empty())
+        antennas.push_back("A");
+    return antennas;
+}
+
 /* Backend RFICs: the backend brings up the clocking, RFIC and data link in m2sdr_apply_config(),
- * with the lowest rate of rficBackendRates() at or above the requested one, an RF bandwidth of 81%
- * of the rate (100 MHz at 122.88 MSPS) and the lowest TX power. One antenna per channel, samples
- * with the sample_bits of the RFIC. */
+ * with the requested rate (the lowest profile rate at or above it for an RFIC with profiles), an RF
+ * bandwidth of 81% of the rate (100 MHz at 122.88 MSPS) and the lowest TX power. Samples with the
+ * sample_bits of the RFIC. */
 void SoapyLiteXM2SDR::initRficBackend(bool do_init, double init_samplerate)
 {
     auto clip = [](double value, int64_t min, int64_t max) {
@@ -1252,17 +1274,19 @@ void SoapyLiteXM2SDR::initRficBackend(bool do_init, double init_samplerate)
             break;
         }
     }
+    if (_rfic.sample_rate_count == 0)
+        rate = clip(init_samplerate, _rfic.sample_rate_min, _rfic.sample_rate_max);
     if (_rfic.rx_channels > 2 || _rfic.tx_channels > 2 || _rfic.sample_bits < 2 || _rfic.sample_bits > 16)
         throw std::runtime_error(std::string(_rfic.name) + ": unsupported chain (" +
             std::to_string(_rfic.rx_channels) + "R" + std::to_string(_rfic.tx_channels) + "T, " +
             std::to_string(_rfic.sample_bits) + "-bit samples)");
 
     _samplesScaling = static_cast<float>((1 << (_rfic.sample_bits - 1)) - 1);
-    _rx_antennas = {"A"}; /* One RF port per channel. */
-    _tx_antennas = {"A"};
+    _rx_antennas = rficBackendAntennas(SOAPY_SDR_RX);
+    _tx_antennas = rficBackendAntennas(SOAPY_SDR_TX);
     for (size_t i = 0; i < 2; i++) {
-        _rx_stream.antenna[i] = "A";
-        _tx_stream.antenna[i] = "A";
+        _rx_stream.antenna[i] = _rx_antennas[0];
+        _tx_stream.antenna[i] = _tx_antennas[0];
         _rx_stream.gain[i]    = clip(10.0, _rfic.rx_gain_min, _rfic.rx_gain_max);
         _tx_stream.gain[i]    = static_cast<double>(_rfic.tx_att_max); /* TX: attenuation, lowest power. */
     }
@@ -1514,6 +1538,21 @@ void SoapyLiteXM2SDR::setAntenna(
     const std::string &name) {
     std::lock_guard<std::mutex> lock(_mutex);
 
+    if (usesRficBackend()) {
+        const std::vector<std::string> &antennas = direction == SOAPY_SDR_RX ? _rx_antennas : _tx_antennas;
+        if (!antenna_allowed(antennas, name))
+            throw std::runtime_error("Unsupported antenna: " + name);
+        /* A single antenna per channel: nothing to select. */
+        if (antennas.size() > 1) {
+            int rc = m2sdr_set_antenna(_dev, direction == SOAPY_SDR_TX ? M2SDR_TX : M2SDR_RX,
+                static_cast<unsigned>(channel), name.c_str());
+            if (rc != M2SDR_ERR_OK)
+                throw std::runtime_error("setAntenna(" + name + "): " + m2sdr_strerror(rc));
+        }
+        (direction == SOAPY_SDR_RX ? _rx_stream.antenna : _tx_stream.antenna)[channel] = name;
+        return;
+    }
+
     /* Keep the Soapy-facing API aligned with the board RF connectors rather
      * than exposing the full AD9361 port enum. */
     if (direction == SOAPY_SDR_RX) {
@@ -1531,6 +1570,12 @@ void SoapyLiteXM2SDR::setAntenna(
 std::string SoapyLiteXM2SDR::getAntenna(
     const int direction,
     const size_t channel) const {
+    /* Backend RFICs: the channels can share their RF switches. */
+    const char *name = nullptr;
+    if (usesRficBackend() &&
+        m2sdr_get_antenna(_dev, direction == SOAPY_SDR_TX ? M2SDR_TX : M2SDR_RX,
+            static_cast<unsigned>(channel), &name) == M2SDR_ERR_OK)
+        return name;
     if (direction == SOAPY_SDR_RX)
         return _rx_stream.antenna[channel];
     return _tx_stream.antenna[channel];
@@ -2483,6 +2528,11 @@ SoapySDR::RangeList SoapyLiteXM2SDR::getSampleRateRange(
     const size_t  /*channel*/) const {
     SoapySDR::RangeList results;
     if (usesRficBackend()) {
+        if (_rfic.sample_rate_count == 0) {
+            results.push_back(SoapySDR::Range(static_cast<double>(_rfic.sample_rate_min),
+                static_cast<double>(_rfic.sample_rate_max)));
+            return results;
+        }
         for (double r : rficBackendRates())
             results.push_back(SoapySDR::Range(r, r));
         return results;

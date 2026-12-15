@@ -236,3 +236,28 @@ int m2sdr_get_rfic_info(struct m2sdr_dev *dev, struct m2sdr_rfic_info *info)
         info->sample_bits = BOARD_FIELD(dev->board_reg, SAMPLE_BITS);
     return rc;
 }
+
+/* Antennas ---------------------------------------------------------------------------------------*/
+
+const char *const *m2sdr_list_antennas(struct m2sdr_dev *dev, enum m2sdr_direction direction)
+{
+    const struct m2sdr_rfic_ops *ops = dev ? m2sdr_rfic_ops_get(dev) : NULL;
+
+    return ops && ops->list_antennas ? ops->list_antennas(dev, direction) : NULL;
+}
+
+int m2sdr_set_antenna(struct m2sdr_dev *dev, enum m2sdr_direction direction, unsigned channel, const char *name)
+{
+    if (!dev || !name)
+        return M2SDR_ERR_INVAL;
+    M2SDR_RFIC_DISPATCH(dev, set_antenna, dev, direction, channel, name);
+    return M2SDR_ERR_UNSUPPORTED;
+}
+
+int m2sdr_get_antenna(struct m2sdr_dev *dev, enum m2sdr_direction direction, unsigned channel, const char **name)
+{
+    if (!dev || !name)
+        return M2SDR_ERR_INVAL;
+    M2SDR_RFIC_DISPATCH(dev, get_antenna, dev, direction, channel, name);
+    return M2SDR_ERR_UNSUPPORTED;
+}
