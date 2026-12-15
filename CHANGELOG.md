@@ -24,6 +24,9 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 - Gateware: the sys/RFIC clock crossing is constrained by clock signal (the name-based group missed the RFIC clock when Vivado named its net `rfic_clk_1`).
 - Manual: RDMA streams (Host links), RDMA helper (Software), RDMA debugging, measurements.
 
+**m2sdr_util Loopback Tests: Several TX Buffers Per Call**
+- `fpga-loopback-test`, `fpga-phy-loopback-test` and `ad9361-loopback-test` write 4 buffers per `m2sdr_sync_tx()` call (one USB TX transfer), and refill their window by such batches. Over USB3 they reach 377 MB/s per direction instead of 319 MB/s, and `ad9361-loopback-test` passes at 46.08 MSPS in 2T2R. The AD9361 test searches the TX pattern up to 512 buffers behind (128 before), the RX lag measured at this rate being ~100 buffers.
+
 **Autotest: PCIe Lanes Of The Gateware**
 - `autotest.py` takes the expected PCIe link width from the `PCIe Lanes` of `m2sdr_util info` and scales the DMA loopback threshold with it (2.5Gbps per lane): a M.2 board with a x1 or x2 image (the released ones) no longer fails the PCIe speed and DMA loopback checks, which assumed x4.
 

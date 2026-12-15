@@ -114,6 +114,9 @@ delay the lowest bit of each TX sample was read as 1.
   longer processes the USB events at each buffer, and one buffer per call reaches 308 MB/s:
   8 runs of 30 s at 245.8 MB/s gave 2 underflow events, in one run where the RX stream
   overflowed too.
+- The loopback tests of `m2sdr_util` send 4 buffers per call. On the same setup, 2026-12-15:
+  `fpga-loopback-test` reaches 377 MB/s per direction (319 MB/s with one buffer per call), and
+  `ad9361-loopback-test` passes at 46.08 MSPS in 2T2R.
 - The figures are those of one board, one adapter and one host.
 
 ### Loss counters {#perf-usb3-counters}
