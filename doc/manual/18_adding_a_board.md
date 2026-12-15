@@ -185,11 +185,13 @@ board.
 | `get_info` | Channels, sample bits, ranges, profile sample rates, RX AGC |
 | `apply_config` | Full bring-up: clock chips, RFIC, data link |
 | `set_frequency`, `set_sample_rate`, `set_bandwidth`, `set_gain`, ... | Run-time settings |
+| `list_antennas`, `set_antenna`, `get_antenna` | RF ports, on a board with several per channel |
 | `set_data_loopback`, `get_data_loopback` | TX to RX loopback in the RFIC core |
 | `close` | Release of the backend state |
 
 The SoapySDR driver configures a backend RFIC through the library. Its sample rates and ranges
-come from `get_info` ([SoapySDR](#fw-soapy)). The utilities that program the AD9361 or the SI5351
+come from `get_info` ([SoapySDR](#fw-soapy)), any rate of the range when the RFIC has no profile
+rates, and its antennas from `list_antennas`. The utilities that program the AD9361 or the SI5351
 directly are for the LiteX-M2SDR.
 
 ## In the code {#board-code}

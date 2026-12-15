@@ -688,20 +688,25 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
     bool usesRficBackend() const {
         return _rfic.type != M2SDR_RFIC_AD9361;
     }
-    /* Sample rates of a backend RFIC (common TX/RX rate): its profile rates, else the bounds of
-     * its range. */
+    /* Sample rates of a backend RFIC (common TX/RX rate): its profile rates, else (any rate of its
+     * range) the bounds of the range and the usual rates between them. */
     std::vector<double> rficBackendRates() const {
         std::vector<double> rates;
         for (unsigned i = 0; i < _rfic.sample_rate_count && i < M2SDR_RFIC_SAMPLE_RATES_MAX; i++)
             rates.push_back(static_cast<double>(_rfic.sample_rates[i]));
         if (rates.empty()) {
             rates.push_back(static_cast<double>(_rfic.sample_rate_min));
+            for (double r : {1.0e6, 1.92e6, 2.5e6, 3.84e6, 5.0e6, 7.68e6, 10.0e6, 15.36e6, 20.0e6,
+                             23.04e6, 30.72e6, 61.44e6, 122.88e6})
+                if (r > static_cast<double>(_rfic.sample_rate_min) && r < static_cast<double>(_rfic.sample_rate_max))
+                    rates.push_back(r);
             if (_rfic.sample_rate_max != _rfic.sample_rate_min)
                 rates.push_back(static_cast<double>(_rfic.sample_rate_max));
         }
         return rates;
     }
     void initRficBackend(bool do_init, double init_samplerate);
+    std::vector<std::string> rficBackendAntennas(int direction) const;
     /* Backend RFIC brought up by this device (else attached, bypass_init=1: the RF settings belong
      * to the device that brought the RFIC up, ex the other chain of a multi-stream RFIC). */
     bool _rficBackendOwner = false;

@@ -932,6 +932,12 @@ int  m2sdr_apply_config_if_needed(struct m2sdr_dev *dev,
 int  m2sdr_set_frequency(struct m2sdr_dev *dev, enum m2sdr_direction direction, uint64_t freq);
 int  m2sdr_set_sample_rate(struct m2sdr_dev *dev, int64_t rate);
 int  m2sdr_set_bandwidth(struct m2sdr_dev *dev, int64_t bw);
+/* Antennas (RF ports) of an RFIC backend (m2sdr_rfic.h): NULL-terminated list of names, the first
+ * one is the default. NULL on the AD9361 and on the boards with one RF port per channel, where the
+ * other two return M2SDR_ERR_UNSUPPORTED. */
+const char *const *m2sdr_list_antennas(struct m2sdr_dev *dev, enum m2sdr_direction direction);
+int  m2sdr_set_antenna(struct m2sdr_dev *dev, enum m2sdr_direction direction, unsigned channel, const char *name);
+int  m2sdr_get_antenna(struct m2sdr_dev *dev, enum m2sdr_direction direction, unsigned channel, const char **name);
 /* Trim the SI5351 PLL to compensate a measured reference clock error in ppm
  * (positive = reference runs fast). The correction is always relative to the
  * nominal clock tree and pulls all SI5351-derived clocks together, without
