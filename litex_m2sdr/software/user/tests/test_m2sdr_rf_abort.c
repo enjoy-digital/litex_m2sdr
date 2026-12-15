@@ -786,6 +786,45 @@ static int test_board_names(void)
     return m2sdr_rfic_register(M2SDR_RFIC_EXTERNAL, NULL);
 }
 
+static bool near(double value, double expected)
+{
+    return value > expected - 0.01 && value < expected + 0.01;
+}
+
+/* FPGA sensors: 7-Series XADC, or the scaling registered for the board (0x80-0xff only). */
+static int test_board_sensors(void)
+{
+    static const struct call no_bring_up = { .brings_up = true };
+    static const struct m2sdr_fpga_sensors_scale scale = {1024.0, 500.0, 280.0, 6.0}, zero;
+    struct m2sdr_fpga_sensors s;
+
+    if (m2sdr_board_register_sensors(0x00, &scale)  != M2SDR_ERR_INVAL ||
+        m2sdr_board_register_sensors(0x100, &scale) != M2SDR_ERR_INVAL ||
+        m2sdr_board_register_sensors(0x80, &zero)   != M2SDR_ERR_INVAL ||
+        m2sdr_board_register_sensors(0x80, &scale)  != M2SDR_ERR_OK)
+        return 1;
+
+    /* LiteX-M2SDR, registered board, unregistered board. */
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK)
+        return 1;
+    m2sdr_board_scale_sensors(&dev, 2457, 1365, 2458, 1365, &s);
+    if (!near(s.temperature_c, 29.16) || !near(s.vccint_v, 1.0) || !near(s.vccaux_v, 1.8) || !near(s.vccbram_v, 1.0))
+        return 1;
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK)
+        return 1;
+    board_reg = board_value(0x80, M2SDR_RFIC_AD9361);
+    m2sdr_board_scale_sensors(&dev, 640, 128, 256, 512, &s);
+    if (!near(s.temperature_c, 32.5) || !near(s.vccint_v, 0.75) || !near(s.vccaux_v, 1.5) || !near(s.vccbram_v, 3.0))
+        return 1;
+    if (fresh_dev(&no_bring_up) != M2SDR_ERR_OK)
+        return 1;
+    board_reg = board_value(0x81, M2SDR_RFIC_AD9361);
+    m2sdr_board_scale_sensors(&dev, 2457, 1365, 2458, 1365, &s);
+    if (!near(s.temperature_c, 29.16))
+        return 1;
+    return m2sdr_board_register_sensors(0x80, NULL);
+}
+
 /* The SI5351 of the LiteX-M2SDR (also on gateware without the board register) is configured, a
  * board without one (external board with an AD9361) gets the AD9361 code only, from its internal
  * reference. */
@@ -848,6 +887,10 @@ int main(void)
     }
     if (test_board_names() != 0) {
         fprintf(stderr, "test_board_names failed\n");
+        return 1;
+    }
+    if (test_board_sensors() != 0) {
+        fprintf(stderr, "test_board_sensors failed\n");
         return 1;
     }
     free(dev.rf_init_param);

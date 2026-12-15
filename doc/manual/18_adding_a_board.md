@@ -176,8 +176,8 @@ registered for the type otherwise ([RFIC backends](#sw-lib-rfic)).
 
 A backend is a table of functions, `struct m2sdr_rfic_ops`, registered by the application before
 `m2sdr_open()` with `m2sdr_rfic_register()`, with the name of the board ID
-(`m2sdr_board_register_name()`). A function left NULL returns
-`M2SDR_ERR_UNSUPPORTED`. `doc/examples/example_rfic_backend.c` is the backend of the example
+(`m2sdr_board_register_name()`) and, when the FPGA is not a 7-Series, the scaling of its sensors
+(`m2sdr_board_register_sensors()`). A function left NULL returns `M2SDR_ERR_UNSUPPORTED`. `doc/examples/example_rfic_backend.c` is the backend of the example
 board.
 
 | Function | Role |

@@ -18,6 +18,10 @@ const struct m2sdr_rfic_ops *m2sdr_rfic_ops_get(struct m2sdr_dev *dev);
 /* Release the backend state (m2sdr_close()). */
 void m2sdr_rfic_close(struct m2sdr_dev *dev);
 
+/* Raw values of the system monitor to C and V, with the scaling of the board of the device. */
+void m2sdr_board_scale_sensors(struct m2sdr_dev *dev, uint32_t temperature, uint32_t vccint,
+                               uint32_t vccaux, uint32_t vccbram, struct m2sdr_fpga_sensors *sensors);
+
 /* Dispatch of a public RF call to the backend of the device: returns from the caller when the
  * device has a backend (M2SDR_ERR_UNSUPPORTED when the backend does not implement the call). */
 #define M2SDR_RFIC_DISPATCH(dev, op, ...)                                      \

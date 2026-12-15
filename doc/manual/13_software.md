@@ -453,6 +453,10 @@ The board IDs `0x80` to `0xff` get their names with `m2sdr_board_register_name(i
 before `m2sdr_open()`: `m2sdr_board_name()` gives them, `m2sdr_util info` prints them and the
 SoapySDR hardware key starts with them. A board ID without a name shows as its value.
 
+`m2sdr_get_fpga_sensors()`, `m2sdr_util info` and the SoapySDR sensors use the scaling of the 7-Series
+XADC. A board with another FPGA family registers its own one, also for its board ID, with
+`m2sdr_board_register_sensors(id, &scale)`.
+
 `m2sdr_get_rfic_info()` describes the RFIC of the device: type and name, channels, sample bits,
 frequency, rate, bandwidth and gain ranges, discrete sample rates (profiles, when the RFIC has
 them), RX AGC, board ID, name and revision, RFIC index and stream. The SoapySDR driver builds its
