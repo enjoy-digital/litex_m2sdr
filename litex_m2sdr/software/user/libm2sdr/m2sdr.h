@@ -1150,6 +1150,33 @@ int m2sdr_get_tx_underflow(struct m2sdr_dev *dev, uint32_t *underflow);
  * Every host link. */
 int m2sdr_set_rx_offset(struct m2sdr_dev *dev, uint64_t offset_ns);
 
+/* Sample-exact RX timestamps for m2sdr_sync_rx().
+ *
+ * The header timestamp of an RX buffer is the board time (ns) of its first sample: exact, but
+ * with a few ns of jitter (the board clock and the sample clock are two domains) and at a phase
+ * against the sample period that changes at each start. An application that counts in samples
+ * (a 5G/LTE lower PHY, UHD-style "ticks") rounds each timestamp to a sample: when that phase sits
+ * near the rounding point, its sample index steps by one more or less than the samples received,
+ * thousands of times per second.
+ *
+ * With sample_rate > 0, m2sdr_sync_rx() returns timestamps on the sample grid instead: whole
+ * sample periods (m2sdr_samples_to_ns() of a sample index) that advance with the samples of the
+ * buffers delivered, so m2sdr_ns_to_samples() of the returned time is exact. They follow the
+ * hardware time through a filtered difference: the stamp jitter (up to about half a sample) never
+ * moves them, a drift of the board time against the sample clock (a few ppb with
+ * refclk_ppm_mode=rfic) moves them by one sample at a time, and a jump of more than 2 samples
+ * (lost buffers) re-anchors them. The grid restarts at each stream (re)configuration, activation and flush. sample_rate is
+ * the RX sample rate of the stream (call again after a sample rate change); 0 (the default)
+ * returns the raw header timestamps. The ns time base and the TX path are unchanged: a TX time
+ * from m2sdr_samples_to_ns() lands within the 10 ns TX time grid of that sample. */
+int m2sdr_set_rx_sample_grid(struct m2sdr_dev *dev, int64_t sample_rate);
+
+/* Exact conversions between a sample index and board time (ns) at sample_rate (Hz), rounded to
+ * the nearest: m2sdr_ns_to_samples(m2sdr_samples_to_ns(n, r), r) == n for any n and r <= 1 GHz.
+ * 128-bit arithmetic: no precision loss over long runs. Return 0 for sample_rate <= 0. */
+int64_t m2sdr_samples_to_ns(int64_t samples, int64_t sample_rate);
+int64_t m2sdr_ns_to_samples(int64_t time_ns, int64_t sample_rate);
+
 /* Zero-copy buffer API.
  *
  * These helpers expose backend-owned buffers directly. RX buffers must be

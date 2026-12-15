@@ -877,8 +877,76 @@ static int test_refclk_ppm_rfic_helpers(void)
     return 0;
 }
 
+static int test_rx_sample_grid(void)
+{
+    static const int64_t rates[] = {1920000, 11520000, 23040000, 30720000, 61440000, 122880000};
+    struct m2sdr_dev dev;
+    unsigned i;
+
+    /* Exact conversions, also far from 0 (10 days of samples). */
+    for (i = 0; i < sizeof(rates) / sizeof(rates[0]); i++) {
+        int64_t base = rates[i] * 864000;
+        for (int64_t k = base; k < base + 5000; k++)
+            if (m2sdr_ns_to_samples(m2sdr_samples_to_ns(k, rates[i]), rates[i]) != k)
+                return 1;
+    }
+    if (m2sdr_samples_to_ns(1, 23040000) != 43 || m2sdr_ns_to_samples(1000000000, 30720000) != 30720000)
+        return 1;
+    if (m2sdr_samples_to_ns(5, 0) != 0 || m2sdr_ns_to_samples(5, -1) != 0)
+        return 1;
+    if (m2sdr_set_rx_sample_grid(NULL, 30720000) != M2SDR_ERR_INVAL)
+        return 1;
+
+    /* Stamps of 2044-sample buffers at 30.72 MSPS, with +-15 ns of jitter (as measured on the
+     * hardware), with and without a 4 ppb drift of the board time, then a lost buffer. */
+    for (int drift = 0; drift <= 1; drift++) {
+        const int64_t rate = 30720000;
+        const unsigned n = 2044;
+        uint32_t lfsr = 0xace1u;
+        int64_t prev_tick = -1, back = 0, fwd = 0;
+        memset(&dev, 0, sizeof(dev));
+        if (m2sdr_set_rx_sample_grid(&dev, rate) != M2SDR_ERR_OK)
+            return 1;
+        for (int64_t b = 0; b < 1800000; b++) {     /* 120 s */
+            double ideal = 1e12 + (double)(b * n) * 1e9 / (double)rate;
+            if (drift)
+                ideal *= 1.0 + 4e-9;
+            lfsr = (lfsr >> 1) ^ (-(lfsr & 1u) & 0xb400u);
+            uint64_t hw = (uint64_t)(ideal + (double)(lfsr % 31) - 15.0);
+            int64_t tick = m2sdr_ns_to_samples((int64_t)m2sdr_rx_grid_stamp(&dev, hw, n), rate);
+            if (prev_tick >= 0) {
+                if (tick < prev_tick)
+                    back++;
+                else if (tick > prev_tick)
+                    fwd++;
+            }
+            prev_tick = tick + n;
+        }
+        /* No step back ever; with the drift, about one step per 32.55 ns (~14 in 120 s). */
+        if (back != 0 || (!drift && fwd != 0) || (drift && (fwd < 12 || fwd > 17)))
+            return 1;
+        /* A lost buffer re-anchors the grid on the hardware time. */
+        {
+            uint64_t hw = (uint64_t)m2sdr_samples_to_ns(dev.rx_grid_next + n, rate);
+            int64_t tick = m2sdr_ns_to_samples((int64_t)m2sdr_rx_grid_stamp(&dev, hw, n), rate);
+            if (tick != prev_tick + (int64_t)n)
+                return 1;
+        }
+    }
+
+    /* Off (rate 0): the raw stamp is returned. */
+    memset(&dev, 0, sizeof(dev));
+    if (m2sdr_rx_grid_stamp(&dev, 123456789, 2044) != 123456789)
+        return 1;
+    return 0;
+}
+
 int main(void)
 {
+    if (test_rx_sample_grid() != 0) {
+        fprintf(stderr, "test_rx_sample_grid failed\n");
+        return 1;
+    }
     if (test_refclk_ppm_rfic_helpers() != 0) {
         fprintf(stderr, "test_refclk_ppm_rfic_helpers failed\n");
         return 1;
