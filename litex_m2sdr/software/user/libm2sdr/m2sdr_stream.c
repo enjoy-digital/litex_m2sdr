@@ -62,8 +62,8 @@
 /* RX stop: the packets in flight are received before the transfers are cancelled. */
 #define M2SDR_LITEUSB_RX_STOP_US         2000
 /* RX samples the gateware still holds once the host has stopped reading (FIFOs behind the Bulk IN
- * endpoint): 48KB measured, with a margin (see m2sdr_sync_rx_flush()). */
-#define M2SDR_LITEUSB_RX_BACKLOG_BYTES   (64*1024)
+ * endpoint, and the USB chip of some boards): 48KB measured, with a margin (see m2sdr_sync_rx_flush()). */
+#define M2SDR_LITEUSB_RX_BACKLOG_BYTES   (128*1024)
 
 /* Crossbar ports (litex_m2sdr.py: 0=PCIe, 1=Eth, 2=SATA, 3=USB3). */
 #define TXRX_PORT_LITEUSB 3
@@ -1117,6 +1117,8 @@ static int m2sdr_liteusb_rx_stream_activate(struct m2sdr_dev *dev)
      * disabled RX streamer drains them: wait for it, or they would open the stream, stamped
      * with the time they leave the FIFO. */
     usleep(M2SDR_LITEUSB_RX_START_DRAIN_US);
+    if (liteusb_stream_prepare(dev->usb_rx) != 0)
+        return M2SDR_ERR_IO;
     rc = m2sdr_liteusb_set_enable(dev, CSR_USB3_CONTROL_RX_ENABLE_OFFSET, 1);
     if (rc != M2SDR_ERR_OK)
         return rc;
@@ -1160,7 +1162,7 @@ static int m2sdr_liteusb_tx_stream_activate(struct m2sdr_dev *dev)
     rc = m2sdr_liteusb_set_enable(dev, CSR_USB3_CONTROL_TX_ENABLE_OFFSET, 0);
     if (rc != M2SDR_ERR_OK)
         return rc;
-    if (liteusb_stream_start(dev->usb_tx) != 0)
+    if (liteusb_stream_prepare(dev->usb_tx) != 0 || liteusb_stream_start(dev->usb_tx) != 0)
         return M2SDR_ERR_IO;
     if (m2sdr_reg_write(dev, CSR_CROSSBAR_MUX_SEL_ADDR, TXRX_PORT_LITEUSB) != 0)
         return M2SDR_ERR_IO;

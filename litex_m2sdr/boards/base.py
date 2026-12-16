@@ -24,6 +24,7 @@ from litepcie.phy.s7pciephy import S7PCIEPHY
 
 from litex_m2sdr.gateware.time import TimeGenerator
 from litex_m2sdr.gateware.qpll import SharedQPLL
+from litex_m2sdr.gateware.usb3 import USB3, USB3_VID, USB3_PID
 from litex_m2sdr.gateware.pcie import add_s7_pcie_timing_constraints
 
 # Capability IDs -----------------------------------------------------------------------------------
@@ -75,6 +76,9 @@ class SDRBoard:
     # host links, see litex_m2sdr/soc.py).
     fpga_family  = "s7"
     sys_clk_freq = None
+
+    # FPGA toolchains (first: default).
+    toolchains   = ["vivado", "openxc7"]
 
     # CSR bus address width: 15 gives 64 locations of 0x800 bytes (0x20000, the SATA host buffer
     # follows), 16 gives 128 locations on the boards that need more blocks (no SATA there). The
@@ -134,6 +138,10 @@ class SDRBoard:
         for feature, (description, enabled) in options.items():
             if enabled and feature not in self.features:
                 raise ValueError(f"{description} is not supported on the {self.name} board.")
+        toolchain = kwargs.get("toolchain", self.toolchains[0])
+        if toolchain not in self.toolchains:
+            raise ValueError(f"The {self.name} board supports the {'/'.join(self.toolchains)} toolchain(s): "
+                f"use --toolchain={self.toolchains[0]}.")
         pcie_gen = kwargs.get("pcie_gen", self.pcie_gens[0])
         if with_pcie and (pcie_gen > 2) and (self.fpga_family == "s7"):
             raise ValueError(f"PCIe Gen{pcie_gen} needs an UltraScale+ FPGA.")
@@ -227,6 +235,7 @@ class SDRBoard:
         return S7SPIFlash(pads, sys_clk_freq, 25e6)
 
     # FPGA Utilities -------------------------------------------------------------------------------
+    # None on a board without them.
 
     def create_icap(self, soc, sys_clk_freq):
         return ICAP()
@@ -243,6 +252,26 @@ class SDRBoard:
         """QPLL shared by the 7-Series transceivers (PCIe, Ethernet, SATA, USB3), None on a board
         without one (the PCIe PHY then uses its own PLL)."""
         return SharedQPLL(platform, **kwargs)
+
+    # USB3 -----------------------------------------------------------------------------------------
+
+    def create_usb3(self, soc, platform, sys_clk_freq, sfp=0, vid=USB3_VID, pid=USB3_PID, with_debug=False):
+        """USB3 host link: FPGA transceiver on an SFP cage (USB3-PIPE) by default. A board with
+        another USB3 device (ex: a FIFO bridge chip) returns a module with the same interface: the
+        sample streams (sink, source), tx_framed, the enable of the RX stream (rx_streamer.enable),
+        the control register (_control) and the master of the SoC bus (bus)."""
+        return USB3(platform,
+            sfp_pads     = platform.request("sfp", sfp),
+            qpll_channel = soc.qpll.get_channel("usb3"),
+            refclk_freq  = 125e6,
+            sys_clk      = soc.crg.cd_sys.clk,
+            sys_clk_freq = sys_clk_freq,
+            pipe_clk     = getattr(getattr(soc.crg, "cd_usb3", None), "clk", None),
+            data_width   = 64,
+            vid          = vid,
+            pid          = pid,
+            with_debug   = with_debug,
+        )
 
     # PCIe -----------------------------------------------------------------------------------------
 

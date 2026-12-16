@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 
@@ -987,6 +988,42 @@ int m2sdr_reg_write_bulk(struct m2sdr_dev *dev, uint32_t addr, const uint32_t *v
             return rc;
     }
     return M2SDR_ERR_OK;
+}
+
+int m2sdr_reg_batch(struct m2sdr_dev *dev, struct m2sdr_reg_op *ops, size_t count)
+{
+    int rc = M2SDR_ERR_OK;
+
+    if (!dev || !dev->ops || (!ops && count))
+        return M2SDR_ERR_INVAL;
+    if (dev->ops->batch)
+        return dev->ops->batch(dev, ops, count);
+
+    for (size_t i = 0; i < count && rc == M2SDR_ERR_OK; i++) {
+        struct m2sdr_reg_op *op = &ops[i];
+        struct timespec t0, t;
+        uint32_t val = 0;
+
+        switch (op->type) {
+        case M2SDR_REG_WRITE:
+            rc = m2sdr_reg_write(dev, op->addr, op->value);
+            break;
+        case M2SDR_REG_READ:
+            rc = m2sdr_reg_read(dev, op->addr, &op->value);
+            break;
+        case M2SDR_REG_POLL:
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            while ((rc = m2sdr_reg_read(dev, op->addr, &val)) == M2SDR_ERR_OK && (val & op->mask) != op->value) {
+                clock_gettime(CLOCK_MONOTONIC, &t);
+                if ((t.tv_sec - t0.tv_sec)*1000000LL + (t.tv_nsec - t0.tv_nsec)/1000 > (long long)op->timeout_us)
+                    return M2SDR_ERR_TIMEOUT;
+            }
+            break;
+        default:
+            rc = M2SDR_ERR_INVAL;
+        }
+    }
+    return rc;
 }
 
 int m2sdr_sata_pcie_dma_copy(struct m2sdr_dev *dev,
@@ -1986,11 +2023,27 @@ int m2sdr_get_fpga_dna(struct m2sdr_dev *dev, uint64_t *dna)
     if (!dev || !dna)
         return M2SDR_ERR_INVAL;
 
+    *dna = 0;
 #ifdef CSR_DNA_BASE
-    return m2sdr_read_reg_u64(dev, CSR_DNA_ID_ADDR, dna);
-#else
-    return M2SDR_ERR_UNSUPPORTED;
+    int rc = m2sdr_read_reg_u64(dev, CSR_DNA_ID_ADDR, dna);
+    if (rc != M2SDR_ERR_OK || *dna != 0)
+        return rc;
 #endif
+#ifdef USE_LITEUSB
+    /* FPGA without DNA (reads 0): the serial number of the USB device identifies the board. */
+    if (dev->usb) {
+        struct liteusb_device_info info;
+        char *end;
+
+        if (liteusb_get_info(dev->usb, &info) == 0) {
+            *dna = strtoull(info.serial, &end, 16);
+            if (*dna != 0 && *end == '\0')
+                return M2SDR_ERR_OK;
+            *dna = 0;
+        }
+    }
+#endif
+    return M2SDR_ERR_UNSUPPORTED;
 }
 
 /* FPGA temperature and supplies, scaled for the board. */
@@ -2013,6 +2066,8 @@ int m2sdr_get_fpga_sensors(struct m2sdr_dev *dev, struct m2sdr_fpga_sensors *sen
         return M2SDR_ERR_IO;
     if (m2sdr_reg_read(dev, CSR_XADC_VCCBRAM_ADDR, &vccbram) != 0)
         return M2SDR_ERR_IO;
+    if (!temp && !vccint && !vccaux && !vccbram) /* Board without these sensors. */
+        return M2SDR_ERR_UNSUPPORTED;
 
     m2sdr_board_scale_sensors(dev, temp, vccint, vccaux, vccbram, sensors);
     return M2SDR_ERR_OK;
@@ -2233,8 +2288,11 @@ int m2sdr_set_sample_format(struct m2sdr_dev *dev, enum m2sdr_format format)
     }
 #endif
 
-    /* RFIC backends: SC16 samples, the 8-bit packing is in the AD9361 datapath. */
-    if (m2sdr_rfic_ops_get(dev))
+    /* RFIC backends: SC16 samples, and the formats of their core if any. */
+    const struct m2sdr_rfic_ops *ops = m2sdr_rfic_ops_get(dev);
+    if (ops && ops->set_sample_format)
+        return ops->set_sample_format(dev, format);
+    if (ops)
         return mode == 0 ? M2SDR_ERR_OK : M2SDR_ERR_UNSUPPORTED;
 
 #ifdef CSR_AD9361_BITMODE_ADDR

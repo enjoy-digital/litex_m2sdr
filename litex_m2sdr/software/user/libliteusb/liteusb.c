@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause
  *
- * LiteUSB lib (USB3-PIPE device: EP0 Wishbone bridge + Bulk streams, libusb-1.0).
+ * LiteUSB lib (USB3-PIPE device: EP0 Wishbone bridge + Bulk streams, or another USB link, libusb-1.0).
  *
  * This file is part of LiteX-M2SDR.
  *
@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <libusb.h>
 
@@ -18,6 +19,33 @@
 #include "liteusb_internal.h"
 
 #define LITEUSB_CONTROL_TIMEOUT_MS 1000
+#define LITEUSB_MAX_LINKS          4
+
+/* Links */
+/*-------*/
+
+static const struct liteusb_link *liteusb_links[LITEUSB_MAX_LINKS];
+
+int liteusb_register_link(const struct liteusb_link *link)
+{
+    for (int i = 0; i < LITEUSB_MAX_LINKS; i++) {
+        if (liteusb_links[i] == link)
+            return 0;
+        if (!liteusb_links[i]) {
+            liteusb_links[i] = link;
+            return 0;
+        }
+    }
+    return LIBUSB_ERROR_NO_MEM;
+}
+
+static const struct liteusb_link *liteusb_find_link(uint16_t vid, uint16_t pid)
+{
+    for (int i = 0; i < LITEUSB_MAX_LINKS && liteusb_links[i]; i++)
+        if (liteusb_links[i]->vid == vid && liteusb_links[i]->pid == pid)
+            return liteusb_links[i];
+    return NULL;
+}
 
 /* Helpers */
 /*---------*/
@@ -37,7 +65,10 @@ static int liteusb_device_matches(libusb_device *udev, uint16_t vid, uint16_t pi
 {
     if (libusb_get_device_descriptor(udev, desc) != 0)
         return 0;
-    return desc->idVendor == vid && desc->idProduct == pid;
+    if (!vid && !pid && liteusb_find_link(desc->idVendor, desc->idProduct))
+        return 1;
+    return desc->idVendor  == (vid ? vid : LITEUSB_DEFAULT_VID) &&
+           desc->idProduct == (pid ? pid : LITEUSB_DEFAULT_PID);
 }
 
 static void liteusb_device_serial(libusb_device *udev, const struct libusb_device_descriptor *desc,
@@ -75,10 +106,6 @@ int liteusb_list(uint16_t vid, uint16_t pid, struct liteusb_device_info *infos, 
     ssize_t n;
     int found = 0;
 
-    if (!vid)
-        vid = LITEUSB_DEFAULT_VID;
-    if (!pid)
-        pid = LITEUSB_DEFAULT_PID;
     if (libusb_init(&ctx) != 0)
         return LIBUSB_ERROR_OTHER;
 
@@ -100,17 +127,19 @@ int liteusb_list(uint16_t vid, uint16_t pid, struct liteusb_device_info *infos, 
 /* Connection */
 /*------------*/
 
+static void liteusb_release_all(struct liteusb_connection *conn)
+{
+    for (int i = 0; i < 32; i++)
+        while (conn->claimed[i])
+            liteusb_release_interface(conn, i);
+}
+
 struct liteusb_connection *liteusb_connect(uint16_t vid, uint16_t pid,
                                            const char *serial, const char *path)
 {
     struct liteusb_connection *conn;
     libusb_device **list = NULL;
     ssize_t n;
-
-    if (!vid)
-        vid = LITEUSB_DEFAULT_VID;
-    if (!pid)
-        pid = LITEUSB_DEFAULT_PID;
 
     conn = calloc(1, sizeof(*conn));
     if (!conn)
@@ -138,28 +167,34 @@ struct liteusb_connection *liteusb_connect(uint16_t vid, uint16_t pid,
             continue;
         }
         conn->info = info;
+        conn->link = liteusb_find_link(info.vid, info.pid);
+        (void)libusb_set_auto_detach_kernel_driver(conn->handle, 1);
+        if (conn->link && conn->link->open && conn->link->open(conn) < 0) {
+            liteusb_release_all(conn);
+            libusb_close(conn->handle);
+            conn->handle = NULL;
+            conn->link   = NULL;
+            continue;
+        }
         break;
     }
     if (list)
         libusb_free_device_list(list, 1);
 
-    if (!conn->handle)
-        goto fail;
-    (void)libusb_set_auto_detach_kernel_driver(conn->handle, 1);
+    if (!conn->handle) {
+        liteusb_disconnect(conn);
+        return NULL;
+    }
     return conn;
-
-fail:
-    liteusb_disconnect(conn);
-    return NULL;
 }
 
 void liteusb_disconnect(struct liteusb_connection *conn)
 {
     if (!conn)
         return;
-    for (int i = 0; i < 32; i++)
-        if (conn->claimed & (1u << i))
-            liteusb_release_interface(conn, i);
+    if (conn->link && conn->link->close)
+        conn->link->close(conn);
+    liteusb_release_all(conn);
     if (conn->handle)
         libusb_close(conn->handle);
     if (conn->ctx)
@@ -211,19 +246,21 @@ int liteusb_claim_endpoint(struct liteusb_connection *conn, unsigned char ep)
     if (interface < 0 || interface >= 32)
         return LIBUSB_ERROR_NOT_FOUND;
 
-    rc = libusb_claim_interface(conn->handle, interface);
-    if (rc != 0)
-        return liteusb_fail(conn, rc);
-    conn->claimed |= 1u << interface;
+    if (!conn->claimed[interface]) {
+        rc = libusb_claim_interface(conn->handle, interface);
+        if (rc != 0)
+            return liteusb_fail(conn, rc);
+    }
+    conn->claimed[interface]++;
     return interface;
 }
 
 void liteusb_release_interface(struct liteusb_connection *conn, int interface)
 {
-    if (!conn || interface < 0 || interface >= 32 || !(conn->claimed & (1u << interface)))
+    if (!conn || interface < 0 || interface >= 32 || !conn->claimed[interface])
         return;
-    libusb_release_interface(conn->handle, interface);
-    conn->claimed &= ~(1u << interface);
+    if (--conn->claimed[interface] == 0)
+        libusb_release_interface(conn->handle, interface);
 }
 
 /* SoC bus/CSR accesses */
@@ -236,6 +273,10 @@ int liteusb_read_burst(struct liteusb_connection *conn, uint32_t addr, uint32_t 
     if (!conn || (!vals && count))
         return LIBUSB_ERROR_INVALID_PARAM;
     conn->last_error = 0;
+    if (conn->link) {
+        int rc = conn->link->read(conn, addr, vals, count);
+        return rc < 0 ? liteusb_fail(conn, rc) : 0;
+    }
 
     while (count) {
         size_t words = count > LITEUSB_WB_MAX_WORDS ? LITEUSB_WB_MAX_WORDS : count;
@@ -265,6 +306,10 @@ int liteusb_write_burst(struct liteusb_connection *conn, uint32_t addr, const ui
     if (!conn || (!vals && count))
         return LIBUSB_ERROR_INVALID_PARAM;
     conn->last_error = 0;
+    if (conn->link) {
+        int rc = conn->link->write(conn, addr, vals, count);
+        return rc < 0 ? liteusb_fail(conn, rc) : 0;
+    }
 
     while (count) {
         size_t words = count > LITEUSB_WB_MAX_WORDS ? LITEUSB_WB_MAX_WORDS : count;
@@ -286,6 +331,50 @@ int liteusb_write_burst(struct liteusb_connection *conn, uint32_t addr, const ui
         count -= words;
     }
     return 0;
+}
+
+int liteusb_batch(struct liteusb_connection *conn, struct liteusb_op *ops, size_t count)
+{
+    int rc = 0;
+
+    if (!conn || (!ops && count))
+        return LIBUSB_ERROR_INVALID_PARAM;
+    conn->last_error = 0;
+    if (conn->link && conn->link->batch) {
+        rc = conn->link->batch(conn, ops, count);
+        return rc < 0 ? liteusb_fail(conn, rc) : 0;
+    }
+
+    for (size_t i = 0; i < count && rc == 0; i++) {
+        struct liteusb_op *op = &ops[i];
+        struct timespec t0, t;
+        uint32_t val = 0;
+
+        switch (op->type) {
+        case LITEUSB_OP_WRITE:
+            rc = liteusb_write32(conn, op->addr, op->value);
+            break;
+        case LITEUSB_OP_READ:
+            rc = liteusb_read32(conn, op->addr, &op->value);
+            break;
+        case LITEUSB_OP_POLL:
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            for (;;) {
+                rc = liteusb_read32(conn, op->addr, &val);
+                if (rc != 0 || (val & op->mask) == op->value)
+                    break;
+                clock_gettime(CLOCK_MONOTONIC, &t);
+                if ((t.tv_sec - t0.tv_sec)*1000000LL + (t.tv_nsec - t0.tv_nsec)/1000 > (long long)op->timeout_us) {
+                    rc = liteusb_fail(conn, LIBUSB_ERROR_TIMEOUT);
+                    break;
+                }
+            }
+            break;
+        default:
+            rc = liteusb_fail(conn, LIBUSB_ERROR_INVALID_PARAM);
+        }
+    }
+    return rc;
 }
 
 int liteusb_read32(struct liteusb_connection *conn, uint32_t addr, uint32_t *val)

@@ -18,6 +18,13 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**Boards With Other USB3 Links And Toolchains**
+- `SDRBoard.create_usb3()`: the USB3 host link comes from the board (USB3-PIPE on an SFP cage by default), for the boards with a USB3 chip. `SDRBoard.toolchains`: toolchains of the board, the first one is the default of `--toolchain` (`trellis` added). `create_icap()`, `create_dna()` can return None.
+- `libliteusb`: `liteusb_register_link()` for the USB devices with another access to the SoC bus. `m2sdr_reg_batch()`: sequence of register writes, reads and polls, in one transfer when the link can.
+- RFIC backends: `set_sample_format` (`M2SDR_RFIC_HAS_SAMPLE_FORMAT`). SoapySDR gives the channel counts of the backend, and the FPGA sensors only when the board has them.
+- `m2sdr_sync_rx_flush()` also drops the samples held by a USB chip (128KB). `m2sdr_util info` no longer waits forever for an ICAP that the board does not have.
+- LiteX-M2SDR: gateware unchanged.
+
 **USB3 Streams And Flash Fixes**
 - The RX stream is stopped in the gateware before its USB transfers are cancelled: they were cancelled while the board was sending.
 - `m2sdr_util` SPI Flash commands over USB3: the LiteUSB handle was taken for an Etherbone one.

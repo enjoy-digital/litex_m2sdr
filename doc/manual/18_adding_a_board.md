@@ -42,7 +42,8 @@ fill the [capability registers](#soc-capability), from which the host software l
 | `board_id`, `revision_id` | Board ID and revision of the capability board register |
 | `features` | Host links and options the board supports: `pcie`, `eth`, `sata`, `usb3`, ... |
 | `pcie_lanes`, `pcie_gens` | Supported PCIe lanes and generations, the first one is the default |
-| `fpga_family` | `s7` (7-Series) or `usp` (UltraScale+) |
+| `fpga_family` | `s7` (7-Series), `usp` (UltraScale+), or the name of another family |
+| `toolchains` | FPGA toolchains (`--toolchain`), the first one is the default |
 | `rfic_type`, `rfic_count`, `rfic_streams`, `sample_bits` | RFIC of the board, see [RFIC core](#board-rfic) |
 | `csr_map`, `csr_address_width` | Register locations of the board blocks, see [Register locations](#board-csr) |
 
@@ -61,7 +62,8 @@ connections, pads, constraints.
 | `create_time_generator()` | The board time, on the time clock of the board |
 | `create_pps_input()` | An external PPS input, if the board has one |
 | `create_flash_cs_n()`, `create_flash()` | The SPI Flash of the bitstream |
-| `create_icap()`, `create_xadc()`, `create_dna()` | The FPGA utilities of the family |
+| `create_icap()`, `create_xadc()`, `create_dna()` | The FPGA utilities of the family, None without them |
+| `create_usb3()` | The USB3 host link: USB3-PIPE on a transceiver by default |
 | `create_qpll()`                        | The QPLL shared by the transceivers, None without one      |
 | `create_pcie_phy()`, `configure_pcie_phy()` | The PCIe PHY and its configuration |
 | `create_rfics()` | The RFIC cores, see [RFIC core](#board-rfic) |
@@ -72,6 +74,13 @@ connections, pads, constraints.
 A factory returns its block directly, as `return Block(...)`. The names of the signals in the
 Verilog come from the Python code that creates them, and this rule gives a board block the
 names it would have in the SoC. Constraints by name then work across boards.
+
+### USB3 link {#board-usb3}
+
+`create_usb3()` returns the USB3 host link. The default one is the USB3-PIPE device on a
+transceiver of the FPGA. A board with a USB3 chip, a FIFO bridge for example, returns a module
+with the same interface: the sample streams `sink` and `source`, `tx_framed`, the enable of the RX
+stream (`rx_streamer.enable`), the control register `_control` and `bus`, its master on the SoC bus.
 
 ## RFIC core {#board-rfic}
 
@@ -187,7 +196,15 @@ board.
 | `set_frequency`, `set_sample_rate`, `set_bandwidth`, `set_gain`, ... | Run-time settings |
 | `list_antennas`, `set_antenna`, `get_antenna` | RF ports, on a board with several per channel |
 | `set_data_loopback`, `get_data_loopback` | TX to RX loopback in the RFIC core |
+| `set_sample_format` | Sample format of the RFIC core, SC16 only when NULL |
 | `close` | Release of the backend state |
+
+A board with another USB device than the USB3-PIPE one registers its link before the first open, with
+`liteusb_register_link()` (`liteusb.h`): the VID:PID, the Bulk endpoints of the samples, and the
+functions that reach the SoC bus through the chip. The devices are then found as the others (`usb:`).
+
+Over USB, each register access is a round trip. `m2sdr_reg_batch()` takes a sequence of writes, reads
+and polls, which a link can send in one transfer: an RFIC backend uses it for its SPI accesses.
 
 The SoapySDR driver configures a backend RFIC through the library. Its sample rates and ranges
 come from `get_info` ([SoapySDR](#fw-soapy)), any rate of the range when the RFIC has no profile

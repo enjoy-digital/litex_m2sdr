@@ -1348,14 +1348,21 @@ static void test_ad9361_ensm_dump(void)
 /* Info */
 /*------*/
 
-static uint32_t icap_read(void *conn, uint32_t reg)
+/* Returns false on a board without ICAP (its registers read 0). */
+static bool icap_read(void *conn, uint32_t reg, uint32_t *value)
 {
+    int timeout_ms = 100;
+
     m2sdr_write32(conn, CSR_ICAP_ADDR_ADDR, reg);
     m2sdr_write32(conn, CSR_ICAP_READ_ADDR, 1);
-    while (m2sdr_read32(conn, CSR_ICAP_DONE_ADDR) == 0)
+    while (m2sdr_read32(conn, CSR_ICAP_DONE_ADDR) == 0) {
+        if (timeout_ms-- == 0)
+            return false;
         usleep(1000);
+    }
     m2sdr_write32(conn, CSR_ICAP_READ_ADDR, 0);
-    return m2sdr_read32(conn, CSR_ICAP_DATA_ADDR);
+    *value = m2sdr_read32(conn, CSR_ICAP_DATA_ADDR);
+    return true;
 }
 
 static void info(void)
@@ -1560,24 +1567,25 @@ static void info(void)
     printf("-------------\n");
 
 #ifdef CSR_DNA_BASE
-    printf("FPGA DNA         : 0x%08x%08x\n",
-        m2sdr_read32(conn, CSR_DNA_ID_ADDR + 4 * 0),
-        m2sdr_read32(conn, CSR_DNA_ID_ADDR + 4 * 1)
-    );
+    uint64_t dna;
+    if (m2sdr_get_fpga_dna(conn, &dna) == M2SDR_ERR_OK)
+        printf("FPGA DNA         : 0x%016" PRIx64 "\n", dna);
 #endif
 #ifdef CSR_XADC_BASE
     struct m2sdr_fpga_sensors sensors;
     if (m2sdr_get_fpga_sensors(conn, &sensors) == M2SDR_ERR_OK) {
         printf("FPGA Temperature : %0.1f °C\n", sensors.temperature_c);
-        printf("FPGA VCC-INT     : %0.2f V\n",  sensors.vccint_v);
-        printf("FPGA VCC-AUX     : %0.2f V\n",  sensors.vccaux_v);
-        printf("FPGA VCC-BRAM    : %0.2f V\n",  sensors.vccbram_v);
+        if (sensors.vccint_v > 0) {
+            printf("FPGA VCC-INT     : %0.2f V\n",  sensors.vccint_v);
+            printf("FPGA VCC-AUX     : %0.2f V\n",  sensors.vccaux_v);
+            printf("FPGA VCC-BRAM    : %0.2f V\n",  sensors.vccbram_v);
+        }
     }
 #endif
 #ifdef CSR_ICAP_BASE
     uint32_t status;
-    status = icap_read(conn, ICAP_BOOTSTS_REG);
-    printf("FPGA Status      : %s\n", (status & ICAP_BOOTSTS_FALLBACK)? "Fallback" : "Operational");
+    if (icap_read(conn, ICAP_BOOTSTS_REG, &status))
+        printf("FPGA Status      : %s\n", (status & ICAP_BOOTSTS_FALLBACK)? "Fallback" : "Operational");
 #endif
     printf("\n");
 
