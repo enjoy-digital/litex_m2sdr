@@ -57,6 +57,10 @@ struct m2sdr_tx_timed_ops {
     /* Buffers submitted and not read yet by the DMA reader (live position). */
     int (*pending_buffers)(struct m2sdr_dev *dev, int64_t *pending);
     int (*board_time)(struct m2sdr_dev *dev, int64_t *time_ns);
+    /* Stamped buffers the gate dropped as late (free-running). */
+    int (*gate_drops)(struct m2sdr_dev *dev, uint32_t *count);
+    /* The next buffer submitted may be in a slot the DMA reader is at: it might not air. */
+    int (*slot_at_risk)(struct m2sdr_dev *dev);
 };
 
 struct m2sdr_tx_timed {
@@ -88,6 +92,11 @@ struct m2sdr_tx_timed {
     int      catchup;
     int      late_checks, early_checks;
     int      restamp_on_time;
+    int      stamp_unchecked;     /* the stamp of the burst: not known yet whether the gate held it */
+    int      stamp_doubt;         /* it was written in a slot at risk */
+    uint32_t gate_drops;          /* gate counter at the last look */
+    int      held_valid;          /* held_ns: estimate after the last stamp the gate did not drop */
+    int64_t  held_ns;
     int      ref_pending;
     int64_t  ref_samples[8];
     int      ref_nsamples;

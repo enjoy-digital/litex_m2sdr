@@ -1218,6 +1218,9 @@ int64_t m2sdr_ns_to_samples(int64_t time_ns, int64_t sample_rate);
  *   (the DMA ring ahead of the reader, its live position, and the TX FIFO of the gateware). Late:
  *   samples are dropped until the stream is slightly early, then the next buffer is stamped again
  *   (the gate holds it to its exact time). Early: the next buffer is stamped again.
+ *   Without strict timing it also asks the gate whether it dropped the stamped buffer of the burst
+ *   as late: the samples behind it then all air late, by any amount, and are caught up whatever the
+ *   estimate says. The on-time reference is only taken on a burst whose stamp the gate held.
  * - Untimed writes after a timed one continue the stream's own time (counted in samples).
  * - The check runs on the untimed writes of a burst (and on the buffers after the first one of a
  *   long write): stamp the first write of each block (a subframe, a slot), not every write. Checking
@@ -1247,7 +1250,8 @@ struct m2sdr_tx_timed_params {
     /* Terminal timing: a terminal must air within the cyclic prefix. The on-time reference of the
      * check is measured only after a stamp held by the gate, a drift beyond 100 us that persists
      * over a few checks is corrected, and a burst restarted within the activation catches up to
-     * slightly early. Off: the tolerances are 500 us (a base station: its terminals follow it). */
+     * slightly early. Off: the tolerances are 500 us (a base station: its terminals follow it),
+     * except after a stamp that the gate dropped as late, always corrected. */
     bool strict;
     /* Gate offset set with m2sdr_set_tx_offset() minus the actual TX pipeline latency (ns), when an
      * explicit offset is used: the check then expects the samples that much early. 0 when the
@@ -1267,6 +1271,7 @@ struct m2sdr_tx_timed_stats {
     int      ref_valid;          /* the check has its on-time reference */
     int64_t  ref_ns;             /* bias of the estimate when on time */
     int64_t  last_drift_ns;      /* last drift found (positive: early) */
+    uint64_t missed_stamps;      /* bursts whose stamp reached the gate late (not with strict) */
 };
 
 void m2sdr_tx_timed_params_init(struct m2sdr_tx_timed_params *params);

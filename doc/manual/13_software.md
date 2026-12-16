@@ -467,6 +467,9 @@ int n = m2sdr_tx_timed_write(dev, samples, num_samples, &meta, 0);
   on (`m2sdr_set_rx_sample_grid()`), the check uses the end of the last RX samples instead of a
   register read. TX times are then on the same grid. An application with its own RX grid gives
   its RX time with `m2sdr_tx_timed_set_rx_time()`.
+- **Missed stamps.** Without `strict`, the check also reads the drop counter of the gate. When the
+  stamped buffer of a burst reached the gate late, the rest of the burst airs late: the stream is
+  caught up and stamped again, however small the lateness. `missed_stamps` counts them.
 
 `m2sdr_tx_timed_write_fn()` takes a callback that writes the samples straight into the DMA buffer,
 for an application that converts its samples. `m2sdr_tx_timed_get_stats()` counts the writes
