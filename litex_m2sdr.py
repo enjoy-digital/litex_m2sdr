@@ -85,8 +85,8 @@ def main():
     parser.add_argument("--board-module",     default=[], action="append", help="Python module (name or .py file) registering boards (register_board()), repeatable.")
     parser.add_argument("--variant",          default="m2",              help="Design variant (m2sdr board).", choices=["m2", "baseboard", "rpi5hat"])
     parser.add_argument("--revision",         default=None,              help="Board revision (registered boards).")
-    parser.add_argument("--toolchain",        default="vivado",          help="FPGA toolchain (openxc7: experimental, build-only).", choices=["vivado", "openxc7"])
-    parser.add_argument("--nextpnr-seed",     default=1, type=int,       help="nextpnr seed (--toolchain=openxc7).")
+    parser.add_argument("--toolchain",        default=None,              help="FPGA toolchain (default: from the board, openxc7: experimental, build-only).", choices=["vivado", "openxc7", "trellis"])
+    parser.add_argument("--nextpnr-seed",     default=1, type=int,       help="nextpnr seed (--toolchain=openxc7/trellis).")
     parser.add_argument("--sys-clk-freq",     default=None, type=float,  help="System clock frequency in Hz (default: 100MHz with Ethernet, 125MHz otherwise).")
     parser.add_argument("--reset",            action="store_true",       help="Reset the device.")
     parser.add_argument("--build",            action="store_true",       help="Build bitstream.")
@@ -175,11 +175,6 @@ def main():
 
     args = parser.parse_args()
 
-    # The openXC7 flow is experimental and build-only: it produces no .bin/multiboot images and its
-    # timing analysis is not a sign-off, so its bitstreams must not be written to the SPI Flash.
-    if (args.toolchain != "vivado") and (args.flash or args.flash_multiboot):
-        parser.error(f"--flash/--flash-multiboot are not supported with --toolchain={args.toolchain}.")
-
     this_dir = os.path.dirname(os.path.abspath(__file__))
 
     wr_env = {
@@ -214,10 +209,17 @@ def main():
 
     # Board.
     board = get_board(args.board, variant=args.variant, revision=args.revision)
+    if args.toolchain is None:
+        args.toolchain = board.toolchains[0]
     if args.pcie_gen is None:
         args.pcie_gen = board.pcie_gens[0]
     if args.pcie_lanes is None:
         args.pcie_lanes = board.pcie_lanes[0]
+
+    # The nextpnr flows are build-only (openXC7: experimental, without timing sign-off): they produce
+    # no .bin/multiboot images, so their bitstreams must not be written to the SPI Flash.
+    if (args.toolchain != "vivado") and (args.flash or args.flash_multiboot):
+        parser.error(f"--flash/--flash-multiboot are not supported with --toolchain={args.toolchain}.")
 
     default_sys_clk_freq = 125e6 if (args.with_eth and args.eth_phy == "2500basex") else (100e6 if args.with_eth else 125e6)
     if board.sys_clk_freq is not None:
@@ -355,7 +357,7 @@ def main():
             r += "_rfic_oversampling"
         if args.without_jtagbone:
             r += "_no_jtagbone"
-        if args.toolchain != "vivado":
+        if args.toolchain != board.toolchains[0]:
             r += f"_{args.toolchain}"
         return r
 
@@ -375,7 +377,7 @@ def main():
             vivado_route_directive               = "AggressiveExplore",
             vivado_post_route_phys_opt_directive = "AggressiveExplore",
         )
-    if args.toolchain == "openxc7":
+    if args.toolchain in ["openxc7", "trellis"]:
         build_kwargs.update(seed=args.nextpnr_seed)
     builder.build(build_name=get_build_name(), run=args.build, **build_kwargs)
 

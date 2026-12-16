@@ -817,6 +817,23 @@ int  m2sdr_reg_write(struct m2sdr_dev *dev, uint32_t addr, uint32_t val);
 int  m2sdr_reg_read_bulk(struct m2sdr_dev *dev, uint32_t addr, uint32_t *vals, size_t count);
 int  m2sdr_reg_write_bulk(struct m2sdr_dev *dev, uint32_t addr, const uint32_t *vals, size_t count);
 
+/* Sequence of register accesses, executed in order up to the first error (M2SDR_ERR_TIMEOUT for a POLL
+ * that did not match). A link with a long round trip (USB) can send several in one transfer. */
+#define M2SDR_HAS_REG_BATCH 1
+enum m2sdr_reg_op_type {
+    M2SDR_REG_WRITE = 0, /* value: written.                              */
+    M2SDR_REG_READ  = 1, /* value: read.                                 */
+    M2SDR_REG_POLL  = 2, /* Read until (register & mask) == value.       */
+};
+struct m2sdr_reg_op {
+    enum m2sdr_reg_op_type type;
+    uint32_t addr;
+    uint32_t value;
+    uint32_t mask;       /* POLL. */
+    uint32_t timeout_us; /* POLL. */
+};
+int  m2sdr_reg_batch(struct m2sdr_dev *dev, struct m2sdr_reg_op *ops, size_t count);
+
 /* Copy SATA sectors to/from host memory using the LitePCIe userspace DMA path.
  *
  * 'buf' must hold at least nsectors * 512 bytes. 'timeout_ms' bounds each DMA

@@ -64,7 +64,7 @@ from litex_m2sdr.gateware.gpio        import GPIO
 from litex_m2sdr.gateware.loopback    import TXRXLoopback
 from litex_m2sdr.gateware.rfic        import RFICDataPacketizer
 from litex_m2sdr.gateware.vrt         import VRTSignalPacketStreamer
-from litex_m2sdr.gateware.usb3        import USB3, USB3_VID, USB3_PID
+from litex_m2sdr.gateware.usb3        import USB3_VID, USB3_PID
 from litex_m2sdr.gateware.sata        import (
     SATA_HOST_BUFFER_BASE, SATA_HOST_BUFFER_SIZE, SATAHostBuffer,
     SATADMAMemoryRouter,
@@ -192,7 +192,7 @@ class BaseSoC(SoCMini):
         with_gpio              = False,
         pps_input              = "m2",
         with_rfic_oversampling = False,
-        toolchain              = "vivado",
+        toolchain              = None,
         pcie_ip_sources        = None,
         board                  = None,
     ):
@@ -200,6 +200,7 @@ class BaseSoC(SoCMini):
         if board is None:
             board = M2SDRBoard(variant=variant)
         variant    = board.variant
+        toolchain  = board.toolchains[0] if toolchain is None else toolchain
         self.board = board
         board.check(
             with_pcie         = with_pcie,
@@ -212,6 +213,7 @@ class BaseSoC(SoCMini):
             with_white_rabbit = with_white_rabbit,
             with_gpio         = with_gpio,
             with_rfic_oversampling = with_rfic_oversampling,
+            toolchain         = toolchain,
         )
         pcie_dmas = max(pcie_dmas, board.chain_count) # One PCIe DMA per RFIC chain.
 
@@ -249,8 +251,6 @@ class BaseSoC(SoCMini):
             raise ValueError(msg)
 
         if with_usb3:
-            if variant != "baseboard":
-                raise ValueError("USB3 is only supported with --variant=baseboard (requires baseboard SFP resources).")
             if with_eth or with_sata or with_white_rabbit:
                 raise ValueError("USB3 cannot be combined with Ethernet, SATA or White Rabbit (yet).")
             if with_rfic_oversampling:
@@ -435,7 +435,8 @@ class BaseSoC(SoCMini):
         # ICAP -------------------------------------------------------------------------------------
 
         self.icap = board.create_icap(self, sys_clk_freq)
-        self.icap.add_reload()
+        if self.icap is not None:
+            self.icap.add_reload()
 
         # XADC -------------------------------------------------------------------------------------
 
@@ -1266,15 +1267,18 @@ class BaseSoC(SoCMini):
         board.add_timing_constraints(self, with_white_rabbit=with_white_rabbit)
 
         # Low-Speed Peripheral Return Inputs (SPI MISO/status, board timing intentionally not modeled).
-        platform.add_platform_command(
-            "set_false_path -from [get_ports -quiet {{"
-            "ad9361_spi_miso flash_miso"
-            "}}]"
-        )
+        if toolchain in ["vivado", "openxc7"]: # XDC.
+            platform.add_platform_command(
+                "set_false_path -from [get_ports -quiet {{"
+                "ad9361_spi_miso flash_miso"
+                "}}]"
+            )
 
         # ICAP / DNA utility domains (generated from sys_clk).
-        self.icap.add_timing_constraints(platform, sys_clk_freq, self.crg.cd_sys.clk)
-        self.dna.add_timing_constraints(platform, sys_clk_freq, self.crg.cd_sys.clk)
+        if self.icap is not None:
+            self.icap.add_timing_constraints(platform, sys_clk_freq, self.crg.cd_sys.clk)
+        if self.dna is not None:
+            self.dna.add_timing_constraints(platform, sys_clk_freq, self.crg.cd_sys.clk)
 
         if with_pcie:
             board.add_pcie_timing_constraints(self, pcie_lanes)
@@ -1334,7 +1338,7 @@ class BaseSoC(SoCMini):
         # modules from the bytecode following their creation and falls back to the class name when
         # the attribute's index in this function's name table exceeds 255, so referencing new names
         # earlier in __init__ renames unrelated signals of the Vivado builds (ex: eth_tx_marker).
-        if toolchain != "vivado":
+        if toolchain == "openxc7":
             self.add_openxc7_support(sys_clk_freq,
                 with_pcie       = with_pcie,
                 pcie_ip_sources = pcie_ip_sources,
@@ -1493,20 +1497,13 @@ class BaseSoC(SoCMini):
         self.add_ethernet_timing_constraints(phy)
 
     def add_usb3(self, platform, sys_clk_freq, sfp=0, vid=USB3_VID, pid=USB3_PID, with_debug=False):
-        """USB3 host interface on a baseboard SFP cage (USB3-PIPE, SFP-to-USB3 adapter): EP0
-        Wishbone bridge (CSRs, litex_server --usb), Bulk IN/OUT RFIC sample streams (Crossbar
-        port 3)."""
-        self.usb3 = USB3(platform,
-            sfp_pads     = platform.request("sfp", sfp),
-            qpll_channel = self.qpll.get_channel("usb3"),
-            refclk_freq  = 125e6,
-            sys_clk      = self.crg.cd_sys.clk,
-            sys_clk_freq = sys_clk_freq,
-            pipe_clk     = getattr(getattr(self.crg, "cd_usb3", None), "clk", None),
-            data_width   = 64,
-            vid          = vid,
-            pid          = pid,
-            with_debug   = with_debug,
+        """USB3 host interface of the board (default: USB3-PIPE on a baseboard SFP cage with an
+        SFP-to-USB3 adapter): SoC bus bridge (CSRs), RFIC sample streams (Crossbar port 3)."""
+        self.usb3 = self.board.create_usb3(self, platform, sys_clk_freq,
+            sfp        = sfp,
+            vid        = vid,
+            pid        = pid,
+            with_debug = with_debug,
         )
         self.bus.add_master(name="usb3", master=self.usb3.bus)
 

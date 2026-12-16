@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause
  *
- * LiteUSB lib (USB3-PIPE device: EP0 Wishbone bridge + Bulk streams, libusb-1.0).
+ * LiteUSB lib (USB3-PIPE device: EP0 Wishbone bridge + Bulk streams, or another USB link, libusb-1.0).
  *
  * This file is part of LiteX-M2SDR.
  *
@@ -59,10 +59,10 @@ static inline int liteusb_is_connection(const void *handle)
     return handle && *(const int *)handle == LITEUSB_CONNECTION_MAGIC;
 }
 
-/* List the matching devices (vid/pid: 0 = default), returns the number found (<= max_infos) or < 0. */
+/* List the matching devices (vid/pid: 0 = default, and the registered links), returns the number found (<= max_infos) or < 0. */
 int liteusb_list(uint16_t vid, uint16_t pid, struct liteusb_device_info *infos, int max_infos);
 
-/* Open a device (vid/pid: 0 = default, serial/path: NULL = any) and claim its interface. */
+/* Open a device (vid/pid: 0 = default, or a registered link, serial/path: NULL = any). */
 struct liteusb_connection *liteusb_connect(uint16_t vid, uint16_t pid,
                                            const char *serial, const char *path);
 void liteusb_disconnect(struct liteusb_connection *conn);
@@ -75,6 +75,46 @@ int liteusb_read32(struct liteusb_connection *conn, uint32_t addr, uint32_t *val
 int liteusb_write32(struct liteusb_connection *conn, uint32_t addr, uint32_t val);
 int liteusb_read_burst(struct liteusb_connection *conn, uint32_t addr, uint32_t *vals, size_t count);
 int liteusb_write_burst(struct liteusb_connection *conn, uint32_t addr, const uint32_t *vals, size_t count);
+
+/* Sequence of accesses, in as few USB transfers as the link can (EP0 bridge: one per access). Stops at
+ * the first error. POLL: reads addr until (data & mask) == value. */
+enum liteusb_op_type {
+    LITEUSB_OP_WRITE = 0, /* value: written. */
+    LITEUSB_OP_READ  = 1, /* value: read.    */
+    LITEUSB_OP_POLL  = 2,
+};
+struct liteusb_op {
+    enum liteusb_op_type type;
+    uint32_t addr;
+    uint32_t value;
+    uint32_t mask;       /* POLL. */
+    uint32_t timeout_us; /* POLL. */
+};
+int liteusb_batch(struct liteusb_connection *conn, struct liteusb_op *ops, size_t count);
+
+/* Links */
+/*-------*/
+
+/* USB link of a board, other than the USB3-PIPE device above (ex: USB to FIFO bridge chip): how to reach
+ * the SoC bus and the samples behind its VID:PID. Return values as the functions of this library. */
+struct liteusb_link {
+    const char *name;
+    uint16_t vid;
+    uint16_t pid;
+    unsigned char rx_ep; /* Used for LITEUSB_RX_EP. */
+    unsigned char tx_ep; /* Used for LITEUSB_TX_EP. */
+    /* Device opened: claim its interfaces, check that it runs the gateware. < 0: not used. */
+    int  (*open)(struct liteusb_connection *conn);
+    void (*close)(struct liteusb_connection *conn);
+    int  (*read)(struct liteusb_connection *conn, uint32_t addr, uint32_t *vals, size_t count);
+    int  (*write)(struct liteusb_connection *conn, uint32_t addr, const uint32_t *vals, size_t count);
+    int  (*batch)(struct liteusb_connection *conn, struct liteusb_op *ops, size_t count);
+    /* Device side of a stream endpoint emptied, before the gateware (re)starts the stream. */
+    int  (*stream_prepare)(struct liteusb_connection *conn, unsigned char ep);
+};
+/* The structure is not copied. The devices are then found by liteusb_list()/liteusb_connect() with the
+ * default VID:PID. Returns 0, or LIBUSB_ERROR_NO_MEM (4 links). */
+int liteusb_register_link(const struct liteusb_link *link);
 
 /* Bulk streams */
 /*--------------*/
@@ -98,6 +138,10 @@ struct liteusb_stream_stats {
 struct liteusb_stream *liteusb_stream_open(struct liteusb_connection *conn, unsigned char ep,
                                            size_t buf_size, size_t buf_count, size_t bufs_per_xfer);
 void liteusb_stream_close(struct liteusb_stream *s);
+
+/* Device side of the stream emptied, with the stream stopped and disabled in the gateware (nothing to
+ * do with the USB3-PIPE device: done by the start). */
+int liteusb_stream_prepare(struct liteusb_stream *s);
 
 /* Start: endpoint halt cleared (Sequence Numbers reset, stale device packets dropped), RX slots
  * submitted. Stop: transfers cancelled. */

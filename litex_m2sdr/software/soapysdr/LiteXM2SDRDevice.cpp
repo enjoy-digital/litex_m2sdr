@@ -1489,7 +1489,9 @@ std::string SoapyLiteXM2SDR::getHardwareKey(void) const {
 *                                     Channel API
 ***************************************************************************************************/
 
-size_t SoapyLiteXM2SDR::getNumChannels(const int) const {
+size_t SoapyLiteXM2SDR::getNumChannels(const int direction) const {
+    if (usesRficBackend())
+        return (direction == SOAPY_SDR_TX) ? _rfic.tx_channels : _rfic.rx_channels;
     return 2;
 }
 
@@ -2923,12 +2925,13 @@ std::string SoapyLiteXM2SDR::readSensor(
 
 std::vector<std::string> SoapyLiteXM2SDR::listSensors(void) const {
     std::vector<std::string> sensors;
-#ifdef CSR_XADC_BASE
-    sensors.push_back("fpga_temp");
-    sensors.push_back("fpga_vccint");
-    sensors.push_back("fpga_vccaux");
-    sensors.push_back("fpga_vccbram");
-#endif
+    struct m2sdr_fpga_sensors fpga;
+    if (m2sdr_get_fpga_sensors(_dev, &fpga) == M2SDR_ERR_OK) { /* Not on all the boards. */
+        sensors.push_back("fpga_temp");
+        sensors.push_back("fpga_vccint");
+        sensors.push_back("fpga_vccaux");
+        sensors.push_back("fpga_vccbram");
+    }
     if (!usesRficBackend())
         sensors.push_back("ad9361_temp");
     sensors.push_back("ref_locked");

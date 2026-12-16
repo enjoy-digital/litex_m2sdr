@@ -158,6 +158,8 @@ struct liteusb_stream *liteusb_stream_open(struct liteusb_connection *conn, unsi
     s = calloc(1, sizeof(*s));
     if (!s)
         return NULL;
+    if (conn->link)
+        ep = (ep & LIBUSB_ENDPOINT_IN) ? conn->link->rx_ep : conn->link->tx_ep;
     s->conn          = conn;
     s->ep            = ep;
     s->interface     = -1;
@@ -215,6 +217,18 @@ void liteusb_stream_close(struct liteusb_stream *s)
 /* Start/Stop */
 /*------------*/
 
+int liteusb_stream_prepare(struct liteusb_stream *s)
+{
+    int rc;
+
+    if (!s)
+        return LIBUSB_ERROR_INVALID_PARAM;
+    if (!s->conn->link || !s->conn->link->stream_prepare)
+        return 0;
+    rc = s->conn->link->stream_prepare(s->conn, s->ep);
+    return rc < 0 ? rc : 0;
+}
+
 int liteusb_stream_start(struct liteusb_stream *s)
 {
     int rc;
@@ -224,10 +238,12 @@ int liteusb_stream_start(struct liteusb_stream *s)
     liteusb_stream_stop(s);
 
     /* CLEAR_FEATURE(ENDPOINT_HALT): host/device Sequence Numbers reset, device packets queued
-     * before the stream (re)start dropped. */
-    rc = libusb_clear_halt(s->conn->handle, s->ep);
-    if (rc != 0)
-        return rc;
+     * before the stream (re)start dropped. Other links: liteusb_stream_prepare(). */
+    if (!s->conn->link) {
+        rc = libusb_clear_halt(s->conn->handle, s->ep);
+        if (rc != 0)
+            return rc;
+    }
 
     s->cur_slot = 0;
     s->cur_buf  = 0;

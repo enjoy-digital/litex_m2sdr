@@ -102,6 +102,47 @@ def test_main_with_a_board_module(registry, tmp_path, monkeypatch):
     assert captured["board"].revision       == "r02"
     assert captured["build_name"].startswith("litex_my_board_r02")
 
+def test_toolchain_of_the_board(registry, tmp_path, monkeypatch):
+    """Default toolchain from the board, the others refused."""
+    script   = load_script_module()
+    captured = {}
+
+    class NextpnrBoard(ExternalBoard):
+        toolchains = ["trellis"]
+
+    class FakeSoC:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    class FakeBuilder:
+        def __init__(self, soc, **kwargs):
+            self.gateware_dir = str(tmp_path / "gateware")
+
+        def build(self, build_name, run, **kwargs):
+            captured.update(build_name=build_name, build_kwargs=kwargs)
+
+    monkeypatch.setattr(script, "BaseSoC", FakeSoC)
+    monkeypatch.setattr(script, "Builder", FakeBuilder)
+    monkeypatch.setattr(script, "generate_litepcie_software", lambda *args, **kwargs: None)
+    register_board("external", NextpnrBoard)
+    monkeypatch.setattr(sys, "argv", ["litex_m2sdr.py", "--board=external", "--with-pcie", "--nextpnr-seed=3"])
+    script.main()
+    assert captured["toolchain"]    == "trellis"
+    assert captured["build_kwargs"] == {"seed": 3}
+    assert "trellis" not in captured["build_name"]
+    with pytest.raises(ValueError, match="supports the trellis toolchain"):
+        NextpnrBoard().check(with_pcie=True, toolchain="vivado")
+
+    monkeypatch.setattr(sys, "argv", ["litex_m2sdr.py", "--with-pcie"])
+    script.main()
+    assert captured["toolchain"] == "vivado"
+    with pytest.raises(ValueError, match="supports the vivado/openxc7 toolchain"):
+        get_board("m2sdr").check(with_pcie=True, toolchain="trellis")
+
+def test_usb3_needs_the_baseboard(registry):
+    with pytest.raises(ValueError, match="--variant=baseboard"):
+        get_board("m2sdr", variant="m2").create_usb3(None, None, 125e6)
+
 @pytest.mark.parametrize("options, output_dir, csr_csv, software_dir", [
     ([], "build", "scripts/csr.csv", None),
     (["--output-dir=out", "--csr-csv=out/csr.csv", "--software-dir=sw"], "out", "out/csr.csv", "sw"),

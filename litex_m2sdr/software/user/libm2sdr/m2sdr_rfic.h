@@ -57,6 +57,8 @@ struct m2sdr_rfic_ops {
     /* FPGA TX -> RX sample loopback in the RFIC core. */
     int (*set_data_loopback)(struct m2sdr_dev *dev, bool enable);
     int (*get_data_loopback)(struct m2sdr_dev *dev, bool *enabled);
+    /* Sample format of the RFIC core. NULL: SC16 only. */
+    int (*set_sample_format)(struct m2sdr_dev *dev, enum m2sdr_format format);
 
     /* Antennas (RF ports): NULL-terminated list of names, the first one is the default. A board can
      * have RF switches common to its channels: get_antenna gives the actual antenna of a channel.
@@ -70,6 +72,8 @@ struct m2sdr_rfic_ops {
 
 /* The table has the antenna functions (backends that also build with the previous versions). */
 #define M2SDR_RFIC_HAS_ANTENNAS 1
+/* The table has set_sample_format. */
+#define M2SDR_RFIC_HAS_SAMPLE_FORMAT 1
 
 /* Register the backend of an RFIC type (M2SDR_RFIC_EXTERNAL to 0xf), NULL to remove it. Returns
  * M2SDR_ERR_INVAL for the other types (the AD9361 is the code of m2sdr_rf.c). */

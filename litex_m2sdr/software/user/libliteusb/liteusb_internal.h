@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause
  *
- * LiteUSB lib (USB3-PIPE device: EP0 Wishbone bridge + Bulk streams, libusb-1.0).
+ * LiteUSB lib (USB3-PIPE device: EP0 Wishbone bridge + Bulk streams, or another USB link, libusb-1.0).
  *
  * This file is part of LiteX-M2SDR.
  *
@@ -18,7 +18,9 @@
 struct liteusb_connection {
     int magic; /* LITEUSB_CONNECTION_MAGIC, must stay first (see liteusb_is_connection). */
     int last_error;
-    uint32_t claimed; /* Claimed interfaces (bitmask). */
+    uint8_t claimed[32]; /* Users of each claimed interface. */
+    const struct liteusb_link *link; /* NULL: USB3-PIPE device (EP0 bridge). */
+    void *link_priv;
     libusb_context *ctx;
     libusb_device_handle *handle;
     struct liteusb_device_info info;

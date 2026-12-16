@@ -154,6 +154,11 @@ class M2SDRBoard(SDRBoard):
         SDRBoard.__init__(self)
         self.variant = variant
 
+    def create_usb3(self, soc, platform, sys_clk_freq, **kwargs):
+        if self.variant != "baseboard":
+            raise ValueError("USB3 is only supported with --variant=baseboard (requires baseboard SFP resources).")
+        return SDRBoard.create_usb3(self, soc, platform, sys_clk_freq, **kwargs)
+
     def ident(self):
         return f"LiteX-M2SDR SoC / {self.variant} variant"
 

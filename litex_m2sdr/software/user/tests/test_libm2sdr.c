@@ -8,6 +8,9 @@
 #include "m2sdr_internal.h"
 #include "m2sdr_cli.h"
 #include "m2sdr_tool.h"
+#ifdef USE_LITEUSB
+#include "liteusb.h"
+#endif
 
 static int test_parse_identifier_invalid_ports(void)
 {
@@ -465,6 +468,91 @@ static int test_sample_format_oversampling_validation(void)
 
     return 0;
 }
+
+/* Register backend of the batch test: a status register that matches after some reads. */
+static uint32_t batch_test_regs[4];
+static int      batch_test_polls;
+static int      batch_test_batches;
+
+static int batch_test_readl(struct m2sdr_dev *dev, uint32_t addr, uint32_t *val)
+{
+    (void)dev;
+    if (addr == 8)
+        batch_test_regs[2] = ++batch_test_polls >= 3 ? 0x81 : 0x80;
+    *val = batch_test_regs[addr/4];
+    return 0;
+}
+
+static int batch_test_writel(struct m2sdr_dev *dev, uint32_t addr, uint32_t val)
+{
+    (void)dev;
+    batch_test_regs[addr/4] = val;
+    return 0;
+}
+
+static int batch_test_batch(struct m2sdr_dev *dev, struct m2sdr_reg_op *ops, size_t count)
+{
+    (void)dev;
+    (void)ops;
+    batch_test_batches += (int)count;
+    return 0;
+}
+
+static int test_reg_batch(void)
+{
+    static const struct m2sdr_backend_ops ops = {
+        .readl  = batch_test_readl,
+        .writel = batch_test_writel,
+    };
+    static const struct m2sdr_backend_ops batch_ops = {
+        .readl  = batch_test_readl,
+        .writel = batch_test_writel,
+        .batch  = batch_test_batch,
+    };
+    struct m2sdr_reg_op seq[] = {
+        {.type = M2SDR_REG_WRITE, .addr = 0, .value = 0x1234},
+        {.type = M2SDR_REG_POLL,  .addr = 8, .value = 1, .mask = 1, .timeout_us = 1000000},
+        {.type = M2SDR_REG_READ,  .addr = 0},
+    };
+    struct m2sdr_reg_op late[] = {
+        {.type = M2SDR_REG_POLL,  .addr = 8, .value = 2, .mask = 2, .timeout_us = 1000},
+        {.type = M2SDR_REG_WRITE, .addr = 4, .value = 0x5678},
+    };
+    struct m2sdr_dev dev;
+
+    memset(&dev, 0, sizeof(dev));
+    dev.fd  = -1;
+    dev.ops = &ops;
+    if (m2sdr_reg_batch(&dev, seq, 3) != M2SDR_ERR_OK || batch_test_polls != 3 || seq[2].value != 0x1234)
+        return -1;
+    /* Timeout: the next accesses are not done. */
+    if (m2sdr_reg_batch(&dev, late, 2) != M2SDR_ERR_TIMEOUT || batch_test_regs[1] != 0)
+        return -1;
+    if (m2sdr_reg_batch(&dev, NULL, 0) != M2SDR_ERR_OK || m2sdr_reg_batch(&dev, NULL, 1) != M2SDR_ERR_INVAL)
+        return -1;
+    /* Backend with its own batch. */
+    dev.ops = &batch_ops;
+    if (m2sdr_reg_batch(&dev, seq, 3) != M2SDR_ERR_OK || batch_test_batches != 3)
+        return -1;
+    return 0;
+}
+
+#ifdef USE_LITEUSB
+static int test_liteusb_links(void)
+{
+    static const struct liteusb_link links[5] = {
+        {.name = "link0", .vid = 0xffff, .pid = 0}, {.name = "link1", .vid = 0xffff, .pid = 1},
+        {.name = "link2", .vid = 0xffff, .pid = 2}, {.name = "link3", .vid = 0xffff, .pid = 3},
+        {.name = "link4", .vid = 0xffff, .pid = 4},
+    };
+
+    for (int i = 0; i < 4; i++)
+        if (liteusb_register_link(&links[i]) != 0)
+            return -1;
+    /* A link already there is accepted, a fifth one is not. */
+    return (liteusb_register_link(&links[0]) == 0 && liteusb_register_link(&links[4]) < 0) ? 0 : -1;
+}
+#endif
 
 static int test_dma_header_helper(void)
 {
@@ -943,6 +1031,16 @@ static int test_rx_sample_grid(void)
 
 int main(void)
 {
+    if (test_reg_batch() != 0) {
+        fprintf(stderr, "test_reg_batch failed\n");
+        return 1;
+    }
+#ifdef USE_LITEUSB
+    if (test_liteusb_links() != 0) {
+        fprintf(stderr, "test_liteusb_links failed\n");
+        return 1;
+    }
+#endif
     if (test_rx_sample_grid() != 0) {
         fprintf(stderr, "test_rx_sample_grid failed\n");
         return 1;
