@@ -331,11 +331,15 @@ static int flash_eb_open(void *conn, struct flash_eb *fe)
     const char *gap = getenv("M2SDR_FLASH_GAP_FRAMES");
     uint32_t eth_config;
 
+    /* A PCIe handle is a file descriptor, not a pointer: test it before looking at a connection
+     * behind it. */
+    if (m2sdr_legacy_handle_is_fd(conn))
+        return 0;
 #ifdef USE_LITEUSB
     if (liteusb_is_connection(conn))
         return 0;
 #endif
-    if (m2sdr_legacy_handle_is_fd(conn) || !eb_is_direct(conn) || getenv("M2SDR_FLASH_LEGACY"))
+    if (!eb_is_direct(conn) || getenv("M2SDR_FLASH_LEGACY"))
         return 0;
     if (eb_read32_checked(conn, CSR_CAPABILITY_ETH_CONFIG_ADDR, &eth_config) != EB_ERR_OK)
         return 0;
