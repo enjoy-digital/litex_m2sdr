@@ -419,6 +419,61 @@ TX timestamps are rounded to the 10 ns step of the board time (`M2SDR_TX_TIME_GR
 Setting the board time from the host is refused, with `M2SDR_ERR_STATE`, when Ethernet PTP
 disciplines it.
 
+#### Continuous timed TX {#sw-lib-tx-timed}
+
+`m2sdr_sync_tx()` stamps only the first buffer of a timed call. A continuous timed stream, such
+as a base station or a terminal that writes each slot with its air time, needs more:
+
+- **One stamp per burst.** The gate drops a buffer that reaches it after its time. In a
+  continuous stream each buffer reaches the gate as the previous one ends, a few cycles after its
+  own time, so the gate would drop a stamp on every buffer.
+- **Lateness is not corrected.** The buffers after the first one air at the pace of the DMA
+  reader. A stream that falls behind (the host stalled, an underflow) stays late, and a terminal
+  that airs a fraction of a millisecond late is no longer decoded.
+
+The timed TX stream handles this. It is the TX path of the SoapySDR driver, and it runs over
+PCIe and USB3:
+
+```c
+struct m2sdr_tx_timed_params p;
+m2sdr_tx_timed_params_init(&p);
+p.sample_rate = 23040000;
+p.channels    = 2;          /* 2T2R */
+p.strict      = true;       /* a terminal */
+m2sdr_stream_activate(dev, M2SDR_TX);
+m2sdr_tx_timed_start(dev, &p);
+
+struct m2sdr_metadata meta = { .timestamp = air_time_ns, .flags = M2SDR_META_FLAG_HAS_TIME };
+int n = m2sdr_tx_timed_write(dev, samples, num_samples, &meta, 0);
+```
+
+- **Bursts.** A timed write that starts where the previous one ended continues the burst
+  without a new stamp. A write that starts up to one buffer earlier overwrites the end of the
+  previous one, as when a terminal moves its timing advance; a short gap is filled with zeros.
+  `M2SDR_META_FLAG_END_BURST` sends the partial buffer.
+- **Late writes.** A burst that would start too late to be met is dropped, and the stream keeps
+  its time.
+- **The check.** Now and then the library checks when the next sample will air: the board time,
+  plus the buffers queued ahead of the live reader position, plus the TX FIFO of the gateware.
+  It runs on the untimed writes of a burst and on the buffers after the first one of a long write,
+  so stamp the first write of each block (a subframe, a slot), not every write.
+  - **Late:** it drops samples until the stream is slightly early, then stamps the next buffer
+    again, and the gate holds that buffer to its time.
+  - **Early:** it stamps the next buffer again.
+  - **Strict timing** (`strict`, for a terminal): the check takes its reference only after a
+    stamp the gate held, and corrects any lateness beyond 100 us that persists. Without it, the
+    tolerance is 500 us.
+- **Clock for the checks.** With an RX stream read through `m2sdr_sync_rx()` and the sample grid
+  on (`m2sdr_set_rx_sample_grid()`), the check uses the end of the last RX samples instead of a
+  register read. TX times are then on the same grid. An application with its own RX grid gives
+  its RX time with `m2sdr_tx_timed_set_rx_time()`.
+
+`m2sdr_tx_timed_write_fn()` takes a callback that writes the samples straight into the DMA buffer,
+for an application that converts its samples. `m2sdr_tx_timed_get_stats()` counts the writes
+dropped as late, the catch-ups, the new stamps and the underflows. Each activation or
+deactivation of the TX stream resets the timed stream, so call `m2sdr_tx_timed_start()` again
+after it.
+
 ### Errors {#sw-lib-errors}
 
 | Code | Meaning |

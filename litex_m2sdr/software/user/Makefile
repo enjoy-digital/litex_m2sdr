@@ -147,6 +147,7 @@ LIBM2SDR_OBJS = \
 	libm2sdr/m2sdr_flash.o \
 	libm2sdr/m2sdr_device.o \
 	libm2sdr/m2sdr_stream.o \
+	libm2sdr/m2sdr_tx_timed.o \
 	libm2sdr/m2sdr_eth_flow.o \
 	libm2sdr/m2sdr_mwaitx.o \
 	libm2sdr/m2sdr_rf.o \

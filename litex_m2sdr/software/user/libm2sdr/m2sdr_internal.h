@@ -32,6 +32,9 @@
 
 struct ad9361_rf_phy;
 
+/* Internal timeout value of the stream wait helpers: do not wait. */
+#define M2SDR_TIMEOUT_NOWAIT ((unsigned)-1)
+
 enum m2sdr_transport {
     M2SDR_TRANSPORT_LITEPCIE = 0,
     M2SDR_TRANSPORT_LITEETH  = 1,
@@ -44,6 +47,54 @@ struct m2sdr_backend_ops {
     int (*readl_bulk)(struct m2sdr_dev *dev, uint32_t addr, uint32_t *vals, size_t count);
     int (*writel_bulk)(struct m2sdr_dev *dev, uint32_t addr, const uint32_t *vals, size_t count);
     int (*batch)(struct m2sdr_dev *dev, struct m2sdr_reg_op *ops, size_t count); /* Optional. */
+};
+
+/* Timed TX stream (m2sdr_tx_timed.c). The ops are the DMA ring of the device; the unit tests
+ * replace them with a simulated ring. */
+struct m2sdr_tx_timed_ops {
+    int (*get_buffer)(struct m2sdr_dev *dev, void **buffer, unsigned *words, unsigned timeout_ms);
+    int (*submit_buffer)(struct m2sdr_dev *dev, void *buffer, unsigned words, struct m2sdr_metadata *meta);
+    /* Buffers submitted and not read yet by the DMA reader (live position). */
+    int (*pending_buffers)(struct m2sdr_dev *dev, int64_t *pending);
+    int (*board_time)(struct m2sdr_dev *dev, int64_t *time_ns);
+};
+
+struct m2sdr_tx_timed {
+    const struct m2sdr_tx_timed_ops *ops;
+    int      started;
+    int64_t  rate;
+    unsigned channels;
+    int      strict;
+    int64_t  gate_error_ns;
+    unsigned word_bytes;          /* bytes per stream word */
+    unsigned sample_bytes;        /* bytes per sample time */
+    unsigned mtu;                 /* sample times per DMA buffer */
+    /* Partial DMA buffer being filled. */
+    uint8_t *buf;
+    unsigned buf_free;            /* sample times left in it */
+    unsigned buf_off;             /* sample times written */
+    int      buf_has_time;
+    int64_t  buf_time_ns;         /* time of its first sample */
+    /* Time of the next sample of the stream: base + duration of the samples since the base. */
+    int      next_valid;
+    int64_t  next_ns, next_base_ns, next_samples;
+    /* Burst being written: start time and samples. */
+    int      burst_valid;
+    int64_t  burst_time_ns, burst_samples;
+    /* Check. */
+    unsigned check_count;
+    int      ref_valid;
+    int64_t  ref_ns;
+    int      catchup;
+    int      late_checks, early_checks;
+    int      restamp_on_time;
+    int      ref_pending;
+    int64_t  ref_samples[8];
+    int      ref_nsamples;
+    /* RX time (end of the last RX samples, grid offset): written by the RX path, atomics. */
+    int64_t  rx_end_ns;
+    int64_t  rx_offset_ns;
+    struct m2sdr_tx_timed_stats stats;
 };
 
 /* Internal device object shared by the transport, stream, and RF layers. */
@@ -106,6 +157,7 @@ struct m2sdr_dev {
     int64_t rx_grid_next;            /* Sample index of the first sample of the next RX buffer. */
     double  rx_grid_err;             /* Filtered hardware time minus grid time (ns). */
     uint64_t rx_grid_steps;          /* Grid moves since the last (re)start: drift steps and re-anchors. */
+    struct m2sdr_tx_timed tx_timed;
     int64_t tx_user_count;
     /* Zero-copy PCIe TX: the buffers [tx_clean_count, tx_user_count) were written and are not
      * cleared yet. See m2sdr_tx_ring_clean(). */
@@ -195,5 +247,11 @@ int m2sdr_test_parse_identifier(const char *id, uint16_t *port_out);
 /* RX sample grid (m2sdr_stream.c): time on the sample grid of a buffer of 'words' stream words
  * (words / channels sample times) whose header holds hw_ns. Internal, exposed for the unit tests. */
 uint64_t m2sdr_rx_grid_stamp(struct m2sdr_dev *dev, uint64_t hw_ns, unsigned words);
+
+/* Timed TX stream (m2sdr_tx_timed.c): reset its state at each TX stream activation/deactivation
+ * (the partial buffer is dropped), and its start with the ring ops given (unit tests). */
+void m2sdr_tx_timed_reset(struct m2sdr_dev *dev);
+int m2sdr_tx_timed_start_ops(struct m2sdr_dev *dev, const struct m2sdr_tx_timed_params *params,
+                             const struct m2sdr_tx_timed_ops *ops, unsigned word_bytes, unsigned mtu_words);
 
 #endif /* M2SDR_INTERNAL_H */

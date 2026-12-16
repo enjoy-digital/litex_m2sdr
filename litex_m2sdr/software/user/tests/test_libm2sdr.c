@@ -1042,8 +1042,270 @@ static int test_rx_sample_grid(void)
     return 0;
 }
 
+/* Timed TX stream on a simulated DMA ring.
+ *
+ * The samples of the submitted buffers air one after the other, at the end of the previous ones or
+ * just after the submit (empty ring). The reader reads a buffer into the TX FIFO of the gateware
+ * when there is room, SIM_FIFO_NS before it airs (a little less than the full FIFO the check
+ * counts), or at once. The gate holds a stamped buffer until its time and drops it when it would
+ * air after it. A buffer asked for after the reader passed the last one written reports an
+ * underflow, as the ring does. Each sample holds its index in the application's stream (+1, 0 =
+ * zeros): the air time of every buffer is checked against the time the application wanted for its
+ * samples. */
+#define SIM_RATE    20440000                                /* a buffer lasts exactly 100 us */
+#define SIM_WORDS   2044                                    /* words per DMA buffer */
+#define SIM_BUF_NS  ((int64_t)SIM_WORDS * 1000000000LL / SIM_RATE)
+#define SIM_FIFO_NS ((int64_t)(65536 / 4) * 1000000000LL / SIM_RATE - SIM_BUF_NS)
+#define SIM_LAT_NS  20000                                   /* empty ring: submit to air */
+#define SIM_BUFS    16384
+
+struct sim_tx {
+    int64_t now;                /* board time */
+    int64_t air_end;            /* the samples submitted have aired at this time */
+    int64_t shift_at, shift_ns; /* reader stall: at that time, the samples queued air shift_ns later */
+    uint32_t ring[8][SIM_WORDS];
+    unsigned ring_pos;
+    int64_t t0;                 /* wanted time of sample 0 of the application */
+    int64_t read_start[SIM_BUFS]; /* read times of the buffers submitted */
+    unsigned nsubmit;
+    unsigned stamps, drops;
+    int64_t max_err;            /* air time error of the samples (ns), max over the check window */
+    int64_t check_from;         /* errors counted for the buffers airing after this time */
+};
+
+static struct sim_tx sim;
+
+static int sim_get_buffer(struct m2sdr_dev *dev, void **buffer, unsigned *words, unsigned timeout_ms)
+{
+    (void)dev; (void)timeout_ms;
+    if (sim.nsubmit && sim.read_start[sim.nsubmit - 1] + SIM_BUF_NS < sim.now) {
+        sim.read_start[sim.nsubmit - 1] = sim.now; /* the fill resumes ahead of the reader */
+        return M2SDR_ERR_UNDERFLOW;
+    }
+    *buffer = sim.ring[sim.ring_pos++ % 8];
+    *words  = SIM_WORDS;
+    return M2SDR_ERR_OK;
+}
+
+static int sim_submit_buffer(struct m2sdr_dev *dev, void *buffer, unsigned words, struct m2sdr_metadata *meta)
+{
+    const uint32_t *w = (const uint32_t *)buffer;
+    (void)dev; (void)words;
+    if (sim.shift_ns && sim.now >= sim.shift_at) {
+        if (sim.air_end > sim.now)
+            sim.air_end += sim.shift_ns;
+        sim.shift_ns = 0;
+    }
+    int64_t air = sim.air_end > sim.now + SIM_LAT_NS ? sim.air_end : sim.now + SIM_LAT_NS;
+    if (meta && (meta->flags & M2SDR_META_FLAG_HAS_TIME)) {
+        sim.stamps++;
+        if ((int64_t)meta->timestamp < air) {
+            sim.drops++;     /* late at the gate: dropped, zeros in its place */
+            return M2SDR_ERR_OK;
+        }
+        air = (int64_t)meta->timestamp;
+    }
+    sim.air_end = air + SIM_BUF_NS;
+    if (sim.nsubmit < SIM_BUFS)
+        sim.read_start[sim.nsubmit++] = air - SIM_FIFO_NS > sim.now ? air - SIM_FIFO_NS : sim.now;
+    for (unsigned i = 0; i < SIM_WORDS; i++) {
+        if (!w[i])
+            continue;
+        const int64_t want = sim.t0 + m2sdr_samples_to_ns((int64_t)w[i] - 1, SIM_RATE);
+        const int64_t err  = air + m2sdr_samples_to_ns(i, SIM_RATE) - want;
+        if (air >= sim.check_from && (err > sim.max_err || -err > sim.max_err))
+            sim.max_err = err < 0 ? -err : err;
+        break;
+    }
+    return M2SDR_ERR_OK;
+}
+
+static int sim_pending_buffers(struct m2sdr_dev *dev, int64_t *pending)
+{
+    (void)dev;
+    *pending = 0;
+    for (unsigned i = sim.nsubmit; i > 0 && sim.read_start[i - 1] > sim.now; i--)
+        (*pending)++;
+    return M2SDR_ERR_OK;
+}
+
+static int sim_board_time(struct m2sdr_dev *dev, int64_t *time_ns)
+{
+    (void)dev;
+    *time_ns = sim.now;
+    return M2SDR_ERR_OK;
+}
+
+static const struct m2sdr_tx_timed_ops sim_ops = {
+    sim_get_buffer, sim_submit_buffer, sim_pending_buffers, sim_board_time,
+};
+
+struct sim_app {
+    uint32_t next;          /* index of the first sample of the write */
+};
+
+static void sim_fill(void *ctx, void *dst, unsigned offset, unsigned count)
+{
+    struct sim_app *a = (struct sim_app *)ctx;
+    uint32_t *w = (uint32_t *)dst;
+    for (unsigned i = 0; i < count; i++)
+        w[i] = a->next + offset + i + 1;
+}
+
+static int sim_start(struct m2sdr_dev *dev, int strict)
+{
+    struct m2sdr_tx_timed_params p;
+    memset(&sim, 0, sizeof(sim));
+    sim.now = 1000000000;
+    sim.t0  = sim.now + 10000000;
+    m2sdr_tx_timed_params_init(&p);
+    p.sample_rate = SIM_RATE;
+    p.channels    = 1;
+    p.strict      = strict;
+    return m2sdr_tx_timed_start_ops(dev, &p, &sim_ops, 4, SIM_WORDS) != M2SDR_ERR_OK;
+}
+
+/* The application writes 1 ms blocks, each with its time, 'lead' ahead of it. Block 'stall_at' is
+ * written 'stall_ns' later (a stall of the host), the next ones as soon as possible. At
+ * 'shift_at_ms' the reader stalls 'shift_ns'. The errors are checked over the last 100 ms. */
+static int sim_run(struct m2sdr_dev *dev, int strict, int blocks, int64_t lead, int stall_at, int64_t stall_ns,
+                   int64_t shift_at_ms, int64_t shift_ns, struct m2sdr_tx_timed_stats *st)
+{
+    struct sim_app app = { 0 };
+    const unsigned block = SIM_RATE / 1000;
+
+    if (sim_start(dev, strict))
+        return 1;
+    sim.shift_at   = shift_at_ms ? sim.t0 + shift_at_ms * 1000000 : 0;
+    sim.shift_ns   = shift_ns;
+    sim.check_from = sim.t0 + (int64_t)(blocks - 100) * 1000000;
+    for (int k = 0; k < blocks; k++) {
+        const int64_t t_k = sim.t0 + m2sdr_samples_to_ns((int64_t)k * block, SIM_RATE);
+        const int64_t at  = t_k - lead + (k == stall_at ? stall_ns : 0);
+        unsigned done = 0;
+        if (at > sim.now)
+            sim.now = at;
+        while (done < block) {
+            struct m2sdr_metadata meta = { 0, M2SDR_META_FLAG_HAS_TIME };
+            meta.timestamp = (uint64_t)(t_k + m2sdr_samples_to_ns(done, SIM_RATE));
+            app.next = (uint32_t)(k * block + done);
+            int rc = m2sdr_tx_timed_write_fn(dev, sim_fill, &app, block - done, &meta, 0);
+            if (rc == M2SDR_ERR_UNDERFLOW)
+                continue;
+            if (rc <= 0)
+                return 1;
+            done += (unsigned)rc;
+        }
+    }
+    return m2sdr_tx_timed_get_stats(dev, st) != M2SDR_ERR_OK;
+}
+
+static int test_tx_timed(void)
+{
+    struct m2sdr_dev dev;
+    struct m2sdr_tx_timed_stats st;
+
+    memset(&dev, 0, sizeof(dev));
+    if (m2sdr_tx_timed_write(&dev, "", 0, NULL, 0) != M2SDR_ERR_STATE)
+        return 1;
+
+    /* On time, both modes: every sample at its time, no underflow. Without strict timing, one
+     * stamp only (the first buffer). With it, calibrated on an early stamp held by the gate. */
+    for (int strict = 0; strict < 2; strict++) {
+        if (sim_run(&dev, strict, 1000, 3000000, -1, 0, 0, 0, &st))
+            return 1;
+        if (sim.max_err > 2 || sim.drops != 0 || st.underflows != 0 || st.checks == 0)
+            return 1;
+        if (!strict && (sim.stamps != 1 || st.catchups != 0 || st.time_errors != 0 || !st.ref_valid))
+            return 1;
+        if (strict && (!st.ref_valid || st.ref_ns > 0 || st.ref_ns < -SIM_BUF_NS))
+            return 1;
+    }
+
+    /* The reader stalls 600 us (as when the continuation buffers reach the gate late): the samples
+     * air late, the gate does not see it. The check catches up to slightly early and stamps the
+     * stream again: back on time. */
+    for (int strict = 0; strict < 2; strict++) {
+        if (sim_run(&dev, strict, 1000, 3000000, -1, 0, 400, 600000, &st))
+            return 1;
+        if (sim.max_err > 2 || st.catchups < 1 || st.restamps < 1 || sim.drops != 0)
+            return 1;
+    }
+    /* Strict timing also corrects a smaller lateness that persists (200 us); without it, that is
+     * within the tolerance. */
+    if (sim_run(&dev, 1, 1000, 3000000, -1, 0, 400, 200000, &st))
+        return 1;
+    if (sim.max_err > 2 || st.catchups < 1)
+        return 1;
+    if (sim_run(&dev, 0, 1000, 3000000, -1, 0, 400, 200000, &st))
+        return 1;
+    if (sim.max_err < 199998 || sim.max_err > 200002 || st.catchups != 0)
+        return 1;
+
+    /* The application stalls 4 ms: the ring runs dry (underflow), the writes past their time are
+     * dropped, and the stream starts again on time with the first write ahead of its time. */
+    if (sim_run(&dev, 0, 1000, 3000000, 300, 4000000, 0, 0, &st))
+        return 1;
+    if (st.underflows != 1 || st.time_errors == 0 || st.dropped_samples == 0 || sim.max_err > 2)
+        return 1;
+
+    /* Overlap (a terminal moving its timing advance 20 samples earlier) and gap (100 samples) in a
+     * burst: still one stamp, the samples at their times. */
+    {
+        struct sim_app app = { 0 };
+        struct m2sdr_metadata meta = { 0, M2SDR_META_FLAG_HAS_TIME };
+        struct m2sdr_metadata end  = { 0, M2SDR_META_FLAG_END_BURST };
+        static const int64_t starts[] = {0, 1000, 1980, 3080};   /* sample index of each write */
+        if (sim_start(&dev, 0))
+            return 1;
+        for (int k = 0; k < 4; k++) {
+            meta.timestamp = (uint64_t)(sim.t0 + m2sdr_samples_to_ns(starts[k], SIM_RATE));
+            meta.flags = M2SDR_META_FLAG_HAS_TIME | (k == 3 ? M2SDR_META_FLAG_END_BURST : 0);
+            app.next = (uint32_t)starts[k];
+            if (m2sdr_tx_timed_write_fn(&dev, sim_fill, &app, 1000, &meta, 0) != 1000)
+                return 1;
+        }
+        if (sim.stamps != 1 || sim.max_err > 2 || sim.nsubmit != 2)
+            return 1;
+        /* After the end of the burst, a timed write starts a new stamped burst; one too close to
+         * its time (less than two buffers ahead) is dropped. */
+        meta.flags = M2SDR_META_FLAG_HAS_TIME;
+        meta.timestamp = (uint64_t)(sim.now + 100000);
+        if (m2sdr_tx_timed_write_fn(&dev, sim_fill, &app, 100, &meta, 0) != 100 ||
+            m2sdr_tx_timed_get_stats(&dev, &st) != M2SDR_ERR_OK || st.time_errors != 1)
+            return 1;
+        app.next = 20000;
+        meta.timestamp = (uint64_t)(sim.t0 + m2sdr_samples_to_ns(20000, SIM_RATE));
+        if (m2sdr_tx_timed_write_fn(&dev, sim_fill, &app, 100, &meta, 0) != 100 ||
+            m2sdr_tx_timed_write_fn(&dev, NULL, NULL, 0, &end, 0) != 0)
+            return 1;
+        if (sim.stamps != 2 || sim.max_err > 2 || sim.nsubmit != 3)
+            return 1;
+    }
+
+    /* m2sdr_tx_timed_write(): the samples are copied as they are. */
+    {
+        uint32_t samples[3000];
+        struct m2sdr_metadata meta = { 0, M2SDR_META_FLAG_HAS_TIME | M2SDR_META_FLAG_END_BURST };
+        if (sim_start(&dev, 0))
+            return 1;
+        for (unsigned i = 0; i < 3000; i++)
+            samples[i] = i + 1;
+        meta.timestamp = (uint64_t)sim.t0;
+        if (m2sdr_tx_timed_write(&dev, samples, 3000, &meta, 0) != 3000 ||
+            sim.nsubmit != 2 || sim.max_err > 2 || sim.ring[1][3000 - SIM_WORDS - 1] != 3000 ||
+            sim.ring[1][3000 - SIM_WORDS] != 0)
+            return 1;
+    }
+    return 0;
+}
+
 int main(void)
 {
+    if (test_tx_timed() != 0) {
+        fprintf(stderr, "test_tx_timed failed\n");
+        return 1;
+    }
     if (test_reg_batch() != 0) {
         fprintf(stderr, "test_reg_batch failed\n");
         return 1;

@@ -18,6 +18,11 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**libm2sdr: Timed TX Stream**
+- `m2sdr_tx_timed_start()` / `m2sdr_tx_timed_write()` / `m2sdr_tx_timed_write_fn()`: continuous timed TX through the hardware gate (PCIe, USB3) for native applications, the supervision the SoapySDR driver had on its own: one stamp per burst, overlapping and gapped timed writes, bursts too late to be met dropped, and a check of where the next sample airs that catches a late stream up and stamps it again (strict mode for a terminal). The board time of the check comes from `m2sdr_sync_rx()` with the RX sample grid, or from `m2sdr_tx_timed_set_rx_time()`. `m2sdr_tx_timed_get_stats()` counts the late writes, catch-ups and new stamps.
+- SoapySDR: the hardware timed TX goes through it; its own copy of the logic is removed.
+- Flash access over PCIe crashed (`refclk_ppm=stored` at the open of a SoapySDR device): the PCIe handle was read as a LiteUSB connection.
+
 **Boards With Other USB3 Links And Toolchains**
 - `SDRBoard.create_usb3()`: the USB3 host link comes from the board (USB3-PIPE on an SFP cage by default), for the boards with a USB3 chip. `SDRBoard.toolchains`: toolchains of the board, the first one is the default of `--toolchain` (`trellis` added). `create_icap()`, `create_dna()` can return None.
 - `libliteusb`: `liteusb_register_link()` for the USB devices with another access to the SoC bus. `m2sdr_reg_batch()`: sequence of register writes, reads and polls, in one transfer when the link can.
