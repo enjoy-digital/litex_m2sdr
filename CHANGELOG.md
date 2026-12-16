@@ -21,9 +21,15 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 **USB3 Streams And Flash Fixes**
 - The RX stream is stopped in the gateware before its USB transfers are cancelled: they were cancelled while the board was sending.
 - `m2sdr_util` SPI Flash commands over USB3: the LiteUSB handle was taken for an Etherbone one.
+**Kernel: Interrupt Rate Per Direction**
+- Module parameters `dma_rx_buffer_per_irq` and `dma_tx_buffer_per_irq` (per DMA channel, 0 = follow `dma_buffer_per_irq`, which keeps its meaning): `dma_rx_buffer_per_irq=1` hands each RX buffer to the application as soon as it is written while TX keeps one interrupt every 8 buffers. RX delivery lag at 23.04 MSPS 1T1R: p50 390 us / p99 679 us with one interrupt every 8 buffers, 13 / 16 us with `dma_rx_buffer_per_irq=1` (same as an interrupt per buffer both ways, with half the interrupts). Suggested in #200.
+
+**Gateware / m2sdr_util Fixes (#200)**
+- SI5351: the `version`, `ss_en` and `clkin_src` control bits are synchronized into the clock domains that use them (they came straight from a `sys`-domain CSR). Contributed in #200.
+- `ad9361-loopback-test` / `fpga-phy-loopback-test`: the RX pattern search starts from the newest position. Scanning from the oldest one took milliseconds, longer than the TX lead of the test, and the TX underflow it caused failed the test at every rate (about 10 stale buffers right after the warmup).
 
 **libm2sdr: Sample-Exact RX Timestamps**
-- `m2sdr_set_rx_sample_grid(dev, rate)`: `m2sdr_sync_rx()` returns timestamps on the sample grid (whole sample periods advancing with the samples delivered), like the SoapySDR driver. Raw header stamps jitter by about half a sample against the sample clock, and with `refclk_ppm_mode=rfic` the board time drifts by a few ppb (the AD9361 baseband PLL and the Q8.24 time increment both round the trim): rounded to samples they gave up to ~7,900 off-by-one indexes per second at 30.72 MSPS. The grid follows the hardware time through a filtered difference with hysteresis (one-sample steps for a drift, re-anchoring after lost buffers). Off by default.
+- `m2sdr_set_rx_sample_grid(dev, rate, channels)`: `m2sdr_sync_rx()` returns timestamps on the sample grid (whole sample periods advancing with the samples delivered), like the SoapySDR driver. Raw header stamps jitter by about half a sample against the sample clock, and with `refclk_ppm_mode=rfic` the board time drifts by a few ppb (the AD9361 baseband PLL and the Q8.24 time increment both round the trim): rounded to samples they gave up to ~7,900 off-by-one indexes per second at 30.72 MSPS. The grid follows the hardware time through a filtered difference with hysteresis (one-sample steps for a drift, re-anchoring after lost buffers). Off by default.
 - `m2sdr_samples_to_ns()` / `m2sdr_ns_to_samples()`: exact conversions between sample indexes and board time (128-bit arithmetic).
 
 **Ethernet RDMA (RoCEv2) Sample Streams**

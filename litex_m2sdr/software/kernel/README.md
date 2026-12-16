@@ -73,7 +73,9 @@ This removes:
   separated, defaulting to 8192 bytes and 8 buffers/MSI): a bulk I/Q channel and a low-rate side
   channel no longer have to share one ring geometry — buffer completion (and therefore the latency
   the host sees) scales with `buffer_size / byte_rate`, and an MSI is only raised every
-  `dma_buffer_per_irq` buffers.
+  `dma_buffer_per_irq` buffers. `dma_rx_buffer_per_irq` / `dma_tx_buffer_per_irq` (per channel too,
+  0 = follow `dma_buffer_per_irq`) set it for one direction only, e.g. an MSI per RX buffer for a
+  low RX delivery latency while TX stays coalesced: `dma_rx_buffer_per_irq=1`.
 ```
 # DMA0: 8 KiB buffers, one MSI every 8 buffers (throughput, deep ring)
 # DMA1: 512 B buffers, one MSI per buffer      (a record is visible in ~buffer time)

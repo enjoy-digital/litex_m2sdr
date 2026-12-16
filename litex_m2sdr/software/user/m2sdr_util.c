@@ -3604,11 +3604,19 @@ static bool rfic_loopback_find_sync(const int16_t *buf,
         start_lane = lane_wr - search_lanes;
     start_lane &= ~(uint64_t)(RFIC_LOOPBACK_LANES_PER_WORD - 1u);
 
-    for (uint64_t lane = start_lane; lane + sync_lanes <= lane_wr; lane += RFIC_LOOPBACK_LANES_PER_WORD) {
+    /* Search from the newest candidate back: the RX data is only a few buffers behind TX (the
+     * outstanding window plus the loop latency), so the match is near the end of the range.
+     * Scanning from the oldest end took milliseconds, longer than the TX lead of the test,
+     * and the TX underflow it caused aired stale buffers that were then counted as errors. */
+    uint64_t lane = (lane_wr - sync_lanes) & ~(uint64_t)(RFIC_LOOPBACK_LANES_PER_WORD - 1u);
+    for (;;) {
         if (rfic_loopback_match_at(buf, lanes, sync_lanes, lane, run_seed)) {
             *lane_rd = lane;
             return true;
         }
+        if (lane < start_lane + RFIC_LOOPBACK_LANES_PER_WORD)
+            break;
+        lane -= RFIC_LOOPBACK_LANES_PER_WORD;
     }
 
     return false;
