@@ -164,6 +164,7 @@ do together, and a complete example for anyone who builds a comparable design.
 | `litex_m2sdr/software/kernel/` | Linux kernel driver |
 | `litex_m2sdr/software/user/` | The utilities, `libm2sdr`, their tests and Python programs |
 | `litex_m2sdr/software/soapysdr/` | SoapySDR driver |
+| `litex_m2sdr/software/ocudu/` | Radio plugin for the OCUDU 5G base station (prototype) |
 | `litex_m2sdr/software/gnuradio/` | GNU Radio examples |
 | `litex_m2sdr/doc/libm2sdr/` | Documentation and examples of the C library |
 | `scripts/` | Board tests and helpers that need hardware |
