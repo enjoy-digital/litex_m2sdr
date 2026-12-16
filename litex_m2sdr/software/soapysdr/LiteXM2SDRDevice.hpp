@@ -587,32 +587,11 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
         bool strict_timing = false;       /* tx_strict_timing: terminal timing (see writeStream) */
         bool tx_timeline_valid = false;
         long long tx_next_time_ns = 0;
-        /* Hardware timed TX: start time and length of the burst being written. A timed write
-         * that continues it is not stamped again (see writeStream()). */
-        bool hw_burst_valid = false;
-        /* Hardware timed TX: time of the next sample of the stream, from the last timed write
-         * and the samples written since (SoapyUHD stamps only the first write of a burst). */
-        bool hw_next_valid = false;
-        unsigned hw_check_count = 0;
-        /* First estimate of a burst (just after its stamp, so on time): reference for the
-         * next checks, which then only see the drift (the estimate has a fixed bias). */
-        bool hw_check_ref_valid = false;
-        bool hw_catchup = false;          /* dropping samples until slightly early */
-        int  hw_late_checks = 0;          /* tx_strict_timing: consecutive checks found late */
-        int  hw_early_checks = 0;         /* tx_strict_timing: consecutive checks found early */
-        bool hw_restamp_on_time = false;  /* next stamp comes from the check (on time or early) */
-        bool hw_ref_pending = false;      /* early stamp made: take the reference at the next checks */
-        long long hw_check_ref_ns = 0;
-        /* tx_strict_timing: the readings the reference is the median of (see the check). */
-        long long hw_ref_samples[8] = {};
-        int hw_ref_nsamples = 0;
-        long long hw_next_ns = 0;
-        /* hw_next_ns is always hw_next_base_ns + the duration of hw_next_samples: counting from a time
-         * given by the application, never by adding the rounded duration of each write. */
-        long long hw_next_base_ns = 0;
-        long long hw_next_samples = 0;
-        long long hw_burst_time_ns = 0;
-        long long hw_burst_samples = 0;
+        /* Hardware timed TX: the timed stream of libm2sdr (writeStreamTimedHardware()), started at
+         * the first write of an activation with these settings; its time errors reported so far. */
+        bool timed_started = false;
+        struct m2sdr_tx_timed_params timed_params{};
+        uint64_t timed_time_errors = 0;
         int remainderFlags = 0;
         long long remainderTimeNs = 0;
     };
@@ -674,9 +653,13 @@ class DLL_EXPORT SoapyLiteXM2SDR : public SoapySDR::Device {
         size_t userOffset,
         bool holdLast,
         const long timeoutUs);
-    long long txCheckNowNs();
-    long long txReaderLiveCount(long long irq_count);
-    long long txCheckMinBurstSamples() const;
+    int writeStreamTimedHardware(
+        const void *const *buffs,
+        const size_t numElems,
+        int &flags,
+        const long long timeNs,
+        const long timeoutUs);
+    static void txTimedFill(void *ctx, void *dst, unsigned offset, unsigned count);
     long long rxSampleGridTimeNs(long long hw_time_ns, size_t samples);
     void markTxRemainderTime(const long long payloadTimeNs);
     void setBandwidthUnlocked(

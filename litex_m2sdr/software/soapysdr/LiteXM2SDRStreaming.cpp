@@ -949,16 +949,8 @@ int SoapyLiteXM2SDR::activateStream(
         _tx_stream.time_error = false;
         _tx_stream.status_time_ns = 0;
         resetTimedTxTimeline();
-        _tx_stream.hw_next_valid = false;
-        /* The on-time reference of the drift check is the bias of its estimate: it holds for the
-         * whole activation, it is measured again only after a new activation. */
-        _tx_stream.hw_check_ref_valid = false;
-        _tx_stream.hw_catchup = false;
-        _tx_stream.hw_late_checks = 0;
-        _tx_stream.hw_early_checks = 0;
-        _tx_stream.hw_ref_pending = false;
-        _tx_stream.hw_ref_nsamples = 0;
-        _tx_stream.hw_restamp_on_time = false;
+        /* The hardware timed stream of libm2sdr restarts at the next write (the activation reset it). */
+        _tx_stream.timed_started = false;
         if (_tx_stream.timed_tx_enabled)
             initTimedTxTimeline();
         if (flags & SOAPY_SDR_HAS_TIME) {
@@ -1163,7 +1155,6 @@ void SoapyLiteXM2SDR::resetTimedTxTimeline()
 {
     _tx_stream.tx_timeline_valid = false;
     _tx_stream.tx_next_time_ns = 0;
-    _tx_stream.hw_burst_valid = false;
 }
 
 void SoapyLiteXM2SDR::initTimedTxTimeline()
@@ -1616,7 +1607,7 @@ int SoapyLiteXM2SDR::acquireWriteBuffer(
                                   timeout_us_to_ms(timeoutUs));
         if (rc == M2SDR_ERR_TIMEOUT)
             return SOAPY_SDR_TIMEOUT;
-        if (rc == M2SDR_ERR_UNDERFLOW && _tx_stream.timed_tx_hardware && !_tx_stream.hw_burst_valid) {
+        if (rc == M2SDR_ERR_UNDERFLOW && _tx_stream.timed_tx_hardware) {
             /* Between two bursts (discontinuous TX, e.g. TDD), the ring runs dry: nothing to
              * send, the DMA reader airs the cleared buffers. The library resumed the fill ahead
              * of the reader, and the burst that starts is stamped, the gate holds it until its
@@ -2201,72 +2192,102 @@ long long SoapyLiteXM2SDR::rxSampleGridTimeNs(long long hw_time_ns, size_t sampl
     return time_ns;
 }
 
-/* TX DMA reader position for the timed-TX checks. The count of the stream statistics is the one of
- * the last reader interrupt: up to dma_buffer_per_irq - 1 buffers behind. With one interrupt every 4
- * buffers (178 us at 23.04 MSPS 2T2R) the queue read that much too long, the check read the stream
- * up to that much late, and tx_strict_timing caught up streams that were on time: measured on a
- * cabled 2x2 link at 20 MHz, about 8 catch-ups a second, each dropping about 0.4 ms of uplink (TCP
- * uplink 12 instead of 47 Mbit/s). The live position (one register read per check) has no such
- * error. Same arithmetic as the kernel's reader interrupt; a position a little behind the count, or
- * a failed read, keeps the count. */
-long long SoapyLiteXM2SDR::txReaderLiveCount(long long irq_count)
+/* Hardware timed TX (the gate of the gateware, PCIe and USB3): through the timed TX stream of
+ * libm2sdr (m2sdr_tx_timed_write_fn()), which keeps the stream on time: one stamp per burst,
+ * overlapping and gapped timed writes, late bursts dropped, and a check of where the next sample
+ * airs that catches up a late stream and stamps it again (see m2sdr.h). The samples are converted
+ * straight into the DMA buffers. */
+struct TxTimedFill {
+    SoapyLiteXM2SDR *dev;
+    const void *const *buffs;
+};
+
+void SoapyLiteXM2SDR::txTimedFill(void *ctx, void *dst, unsigned offset, unsigned count)
 {
-#ifdef CSR_PCIE_DMA0_READER_TABLE_LOOP_STATUS_ADDR
-    const long long count = static_cast<long long>(_tx_buf_count);
-    uint32_t loop_status = 0;
-    if (count <= 0 || irq_count <= 0 ||
-        m2sdr_reg_read(_dev, CSR_PCIE_DMA0_READER_TABLE_LOOP_STATUS_ADDR, &loop_status) != 0)
-        return irq_count;
-    const long long live_index  = static_cast<long long>(loop_status & 0xffff) % count;
-    const long long delta       = (live_index - irq_count % count + count) % count;
-    if (delta > count / 2)
-        return irq_count;
-    return irq_count + delta;
-#else
-    return irq_count;
-#endif
+    auto *f = static_cast<TxTimedFill *>(ctx);
+    SoapyLiteXM2SDR *d = f->dev;
+    for (size_t i = 0; i < d->_tx_stream.channels.size(); i++)
+        d->interleave(f->buffs[i],
+                      static_cast<int8_t *>(dst) + d->_tx_stream.channels[i] * d->_bytesPerComplex,
+                      count, d->_tx_stream.format, offset);
 }
 
-/* Board time for the timed-TX checks: the end of the last RX samples when an RX stream runs
- * (no register access, which costs on every TX write), the board clock otherwise. */
-long long SoapyLiteXM2SDR::txCheckNowNs()
+int SoapyLiteXM2SDR::writeStreamTimedHardware(
+    const void *const *buffs,
+    const size_t numElems,
+    int &flags,
+    const long long timeNs,
+    const long timeoutUs)
 {
-    const long long rx_end = _rx_stream.last_end_ns.load(std::memory_order_relaxed);
-    if (_rx_stream.opened && rx_end != 0)
-        return rx_end;
-    try {
-        return this->getHardwareTime("");
-    } catch (const std::exception &) {
-        return 0;
+    if (_tx_stream.samplerate <= 0.0) {
+        /* The stamps are counted in samples. */
+        SoapySDR::log(SOAPY_SDR_ERROR,
+            "TX timed write requested before the TX sample rate was configured");
+        return SOAPY_SDR_STREAM_ERROR;
     }
-}
 
-/* Age a TX burst must have before the timed-TX check looks at it, in samples.
- *
- * 50 ms by default: the estimate of the check needs a queue that drains at the sample rate.
- *
- * tx_strict_timing=1 (a terminal) cannot wait that long in two cases, where each check starts a new burst
- * and so a new wait:
- * - No on-time reference yet, after an activation. It takes two to four checks to get one, and the stream
- *   can be milliseconds off meanwhile. srsUE starts its TX stream about 100 ms before its first PRACH
- *   preamble: with 50 ms per check the first two preambles went out mistimed. 10 ms.
- * - A catch-up is due, after a write that came too late (the application stalled). The stream is late
- *   until the catch-up is done. 2.5 ms: the gate has released the first buffer by then (an application
- *   writes 1.5 to 3 ms ahead). */
-long long SoapyLiteXM2SDR::txCheckMinBurstSamples() const
-{
-    double fraction = 20.0;
-    if (_tx_stream.strict_timing) {
-        if (_tx_stream.hw_catchup)
-            fraction = 400.0;
-        else if (!_tx_stream.hw_check_ref_valid)
-            fraction = 100.0;
+    /* (Re)start the timed stream at the first write of an activation, and when its settings
+     * change (sample rate, gate offset). */
+    struct m2sdr_tx_timed_params params;
+    m2sdr_tx_timed_params_init(&params);
+    params.sample_rate          = std::llround(_tx_stream.samplerate);
+    params.channels             = _nChannels;
+    params.strict               = _tx_stream.strict_timing;
+    params.gate_offset_error_ns = _tx_gate_offset_applied_ns - _tx_gate_pipeline_ns;
+    if (!_tx_stream.timed_started ||
+        params.sample_rate != _tx_stream.timed_params.sample_rate ||
+        params.channels != _tx_stream.timed_params.channels ||
+        params.gate_offset_error_ns != _tx_stream.timed_params.gate_offset_error_ns) {
+        int rc = m2sdr_tx_timed_start(_dev, &params);
+        if (rc != M2SDR_ERR_OK) {
+            SoapySDR::logf(SOAPY_SDR_ERROR, "m2sdr_tx_timed_start failed: %s", m2sdr_strerror(rc));
+            return SOAPY_SDR_STREAM_ERROR;
+        }
+        _tx_stream.timed_params  = params;
+        _tx_stream.timed_started = true;
+        _tx_stream.timed_time_errors = 0;
     }
-    return static_cast<long long>(_tx_stream.samplerate / fraction);
-}
 
-/* TX FIFO of the gateware between the DMA reader and the RFIC (bytes). */
-#define M2SDR_TX_FIFO_BYTES 65536LL
+    /* RX time for the checks: the end of the last RX samples read, on the sample grid of the RX
+     * stream, whose offset from the board time goes into the stamps. */
+    const long long rx_end = _rx_stream.opened ? _rx_stream.last_end_ns.load(std::memory_order_relaxed) : 0;
+    m2sdr_tx_timed_set_rx_time(_dev, rx_end,
+        rx_end ? _rx_stream.grid_offset_ns.load(std::memory_order_relaxed) : 0);
+
+    struct m2sdr_metadata meta;
+    std::memset(&meta, 0, sizeof(meta));
+    if (flags & SOAPY_SDR_HAS_TIME) {
+        meta.flags    |= M2SDR_META_FLAG_HAS_TIME;
+        meta.timestamp = static_cast<uint64_t>(timeNs);
+    }
+    if (flags & (SOAPY_SDR_END_BURST | SOAPY_SDR_ONE_PACKET))
+        meta.flags |= M2SDR_META_FLAG_END_BURST;
+
+    TxTimedFill fill{this, buffs};
+    const size_t n = std::min(numElems, this->getStreamMTU(TX_STREAM));
+    const unsigned timeout_ms = (timeoutUs == 0) ? M2SDR_TX_TIMED_NOWAIT :
+        static_cast<unsigned>(timeout_us_to_ms(timeoutUs));
+    int rc = m2sdr_tx_timed_write_fn(_dev, &SoapyLiteXM2SDR::txTimedFill, &fill,
+                                     static_cast<unsigned>(n), &meta, timeout_ms);
+
+    struct m2sdr_tx_timed_stats st;
+    if (m2sdr_tx_timed_get_stats(_dev, &st) == M2SDR_ERR_OK && st.time_errors != _tx_stream.timed_time_errors) {
+        _tx_stream.timed_time_errors = st.time_errors;
+        _tx_stream.time_error     = true;
+        _tx_stream.status_time_ns = st.last_time_error_ns;
+    }
+
+    if (rc >= 0)
+        return rc;
+    if (rc == M2SDR_ERR_TIMEOUT)
+        return SOAPY_SDR_TIMEOUT;
+    if (rc == M2SDR_ERR_UNDERFLOW) {
+        _tx_stream.underflow = true;
+        return SOAPY_SDR_UNDERFLOW;
+    }
+    SoapySDR::logf(SOAPY_SDR_ERROR, "m2sdr_tx_timed_write failed: %s", m2sdr_strerror(rc));
+    return SOAPY_SDR_STREAM_ERROR;
+}
 
 /* Write to the TX stream. */
 int SoapyLiteXM2SDR::writeStream(
@@ -2287,253 +2308,27 @@ int SoapyLiteXM2SDR::writeStream(
     if (!_tx_stream.opened || _tx_stream.stop_requested.load())
         return SOAPY_SDR_STREAM_ERROR;
 
+    if (_tx_stream.timed_tx_hardware && usesLibm2sdrStream())
+        return writeStreamTimedHardware(buffs, numElems, flags, timeNsIn, timeoutUs);
+
     const size_t returnedElems = std::min(numElems, this->getStreamMTU(stream));
     const bool forceFlush = (flags & (SOAPY_SDR_END_BURST | SOAPY_SDR_ONE_PACKET)) != 0;
-    /* First samples of a timed write that overlaps the previous one, not sent (see below). */
-    size_t tx_skip = 0;
-
-    /* Time of the next sample of the hardware timed stream. It is counted in samples from the last time given
-     * by the application. Adding the duration of each write, rounded to the nanosecond, drifts: a write of 2044
-     * samples at 11.52 MSPS lasts 177430.556 ns, counted as 177431, which is +2.5 ppm. An application that stamps
-     * only the first write of a burst (UHD) then had this time ahead by several microseconds per second; after a
-     * few minutes the drift check found the stream "early" by its tolerance and stamped it again with that
-     * time: the stream jumped by the error accumulated (more than half a millisecond). */
-    auto hwNextSet = [this](const long long time_ns) {
-        _tx_stream.hw_next_base_ns = time_ns;
-        _tx_stream.hw_next_samples = 0;
-        _tx_stream.hw_next_ns      = time_ns;
-    };
-    auto hwNextAdvance = [this](const long long samples) {
-        _tx_stream.hw_next_samples += samples;
-        _tx_stream.hw_next_ns = _tx_stream.hw_next_base_ns +
-            samples_to_ns(_tx_stream.samplerate, _tx_stream.hw_next_samples);
-    };
 
     /* Initialize/rebuild the software timeline before interpreting timed writes. */
     if (_tx_stream.timed_tx_enabled && _tx_stream.samplerate > 0.0) {
         refreshTimedTxDefaults();
         if (!_tx_stream.tx_timeline_valid)
             initTimedTxTimeline();
-    } else if ((_tx_stream.timed_tx_enabled || _tx_stream.timed_tx_hardware) &&
-               _tx_stream.samplerate <= 0.0 && (flags & SOAPY_SDR_HAS_TIME)) {
-        /* Hardware mode needs the rate too: the buffer stamp is rescaled by the write's
-         * sample offset within the buffer (markTxRemainderTime). */
+    } else if (_tx_stream.timed_tx_enabled && _tx_stream.samplerate <= 0.0 && (flags & SOAPY_SDR_HAS_TIME)) {
         SoapySDR::log(SOAPY_SDR_ERROR,
             "TX timed write requested before the TX sample rate was configured");
         return SOAPY_SDR_STREAM_ERROR;
     }
 
-    /* Hardware timed TX: after the first timed write, the stream keeps its own time. When the
-     * continuity is broken (TX underflow, or a write that does not follow the previous one),
-     * the next buffer is stamped again with that time; if that time is already too close to
-     * be met, the samples are dropped here, as a radio drops late packets, until the stream
-     * is back on time. Without this, after an underflow the samples went out late by the
-     * duration of the gap, for the rest of the stream. */
-    if (_tx_stream.timed_tx_hardware && _tx_stream.samplerate > 0.0 && returnedElems > 0) {
-        if (has_time) {
-            _tx_stream.hw_next_valid = true;
-        } else if (_tx_stream.hw_next_valid && _tx_stream.hw_burst_valid && usesLibm2sdrStream() &&
-                   _tx_stream.hw_burst_samples > txCheckMinBurstSamples() &&
-                   (++_tx_stream.hw_check_count % 16) == 0) {
-            /* Only for a burst that has been streaming for a while (see txCheckMinBurstSamples()): in
-             * a short burst (a terminal) the gate holds the first buffer and the queue does not
-             * drain at the sample rate, so the estimate below would not hold.
-             * A continuing burst goes out at the pace of the DMA reader, whatever its time: check
-             * now and then that the next sample still airs at its time. It airs after what is
-             * queued: the buffers of the ring not read yet and the TX FIFO of the gateware. Late
-             * (e.g. the stream fell behind while the application waited for its first RX
-             * samples): drop samples here until it is back on time. Early: stamp the next buffer
-             * again, the gate then holds it. */
-            struct m2sdr_stream_stats st;
-            const long long now_ns = txCheckNowNs();
-            if (now_ns != 0 && m2sdr_get_stream_stats(_dev, M2SDR_TX, &st) == M2SDR_ERR_OK) {
-                const long long mtu = static_cast<long long>(this->getStreamMTU(stream));
-                const long long pending = std::max<long long>(0, st.sw_count - txReaderLiveCount(st.hw_count));
-                const long long fifo_samples = M2SDR_TX_FIFO_BYTES /
-                    static_cast<long long>(_nChannels * _bytesPerComplex);
-                const long long queued_ns = samples_to_ns(_tx_stream.samplerate,
-                    pending * mtu + (pending > 0 ? fifo_samples : 0) +
-                    static_cast<long long>(_tx_stream.remainderOffset));
-                const long long air_next_ns = now_ns + queued_ns;
-                const long long intended_ns = _tx_stream.hw_next_ns -
-                    (_tx_gate_offset_applied_ns - _tx_gate_pipeline_ns);
-                /* Late: drop as soon as it is past the error of the estimate (RX clock jitter, one
-                 * buffer of reader count). Early: stamp again only well beyond it, since a stamp
-                 * that is actually late would make the gate drop the buffer. */
-                const long long late_tolerance_ns  = 500000;
-                const long long early_tolerance_ns = 500000;
-                const long long estimate_ns = intended_ns - air_next_ns;
-                /* The on-time reference is the bias of the estimate. It is measured only when the stream is
-                 * known to be exactly on time: after a stamp that the gate held, i.e. an early one. A stream that
-                 * started late (its first stamped buffer reached the gate after its time and was dropped, the
-                 * samples behind it airing late) would otherwise make its lateness the reference for good. So,
-                 * after an activation: drop samples until the stream is clearly early, stamp the next buffer
-                 * (held by the gate to its exact time), and take the reference at the next check. */
-                if (!_tx_stream.hw_check_ref_valid && !_tx_stream.strict_timing) {
-                    /* Reference from the first check (the stream assumed on time). */
-                    const long long plausible_bias_ns = 2000000;
-                    if (estimate_ns > -plausible_bias_ns && estimate_ns < plausible_bias_ns) {
-                        _tx_stream.hw_check_ref_valid = true;
-                        _tx_stream.hw_check_ref_ns    = estimate_ns;
-                    }
-                } else if (!_tx_stream.hw_check_ref_valid) {
-                    const long long calib_early_ns = 300000;
-                    if (_tx_stream.hw_ref_pending) {
-                        /* The bias is negative (the estimate counts the queue as airing at once) and small;
-                         * anything else means the stamp was not held as expected: calibrate again.
-                         * The reference is the median of several readings: one reading has the noise of the
-                         * estimate (the end of the last RX buffer read stands for the board time, and the RX
-                         * buffers are delivered in batches of dma_buffer_per_irq), and a reference taken on
-                         * an outlier left a stream that was on time reading over 100 us late for the whole
-                         * activation: measured with an interrupt every 4 buffers, about 30 catch-ups a
-                         * second, each dropping uplink. The stream stays on time meanwhile (the gate held
-                         * the stamp). */
-                        if (estimate_ns <= 0 && estimate_ns > -2000000) {
-                            const int n = static_cast<int>(sizeof(_tx_stream.hw_ref_samples) /
-                                                           sizeof(_tx_stream.hw_ref_samples[0]));
-                            _tx_stream.hw_ref_samples[_tx_stream.hw_ref_nsamples++] = estimate_ns;
-                            if (_tx_stream.hw_ref_nsamples >= n) {
-                                long long sorted[sizeof(_tx_stream.hw_ref_samples) /
-                                                 sizeof(_tx_stream.hw_ref_samples[0])];
-                                std::copy(_tx_stream.hw_ref_samples, _tx_stream.hw_ref_samples + n, sorted);
-                                std::sort(sorted, sorted + n);
-                                _tx_stream.hw_ref_pending     = false;
-                                _tx_stream.hw_ref_nsamples    = 0;
-                                _tx_stream.hw_check_ref_valid = true;
-                                _tx_stream.hw_check_ref_ns    = (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
-                            }
-                        } else {
-                            _tx_stream.hw_ref_pending  = false;
-                            _tx_stream.hw_ref_nsamples = 0;
-                        }
-                    } else if (estimate_ns < calib_early_ns) {
-                        hwNextAdvance(static_cast<long long>(returnedElems));
-                        /* The dropped samples belong to the burst: the next write still continues it (no new
-                         * stamp, no wait for a new burst to age before the next check). */
-                        _tx_stream.hw_burst_samples += static_cast<long long>(returnedElems);
-                        _tx_stream.hw_check_count = 15; /* check again at the next write */
-                        _tx_stream.time_error = true;
-                        _tx_stream.status_time_ns = _tx_stream.hw_next_ns;
-                        return static_cast<int>(returnedElems);
-                    } else {
-                        _tx_stream.hw_ref_pending     = true;
-                        _tx_stream.hw_ref_nsamples    = 0;
-                        _tx_stream.hw_burst_valid     = false;
-                        _tx_stream.hw_restamp_on_time = true;
-                    }
-                }
-                /* Without a reference yet (far off, e.g. at start-up), the estimate itself. */
-                const long long drift_ns = estimate_ns -
-                    (_tx_stream.hw_check_ref_valid ? _tx_stream.hw_check_ref_ns : 0);
-                /* Once late, catch up past on time, to slightly early: the next buffer is then
-                 * stamped and the gate holds it to its exact time. Stopping as soon as the drift is
-                 * within the tolerance would leave the stream up to late_tolerance_ns late for the
-                 * rest of the burst, its stamped buffers dropped by the gate: far beyond what a
-                 * receiver can work with (a terminal must hit its slot within the cyclic prefix). */
-                const long long catchup_early_ns = 300000;
-                /* tx_strict_timing: a terminal must air within the cyclic prefix, and the tolerances above
-                 * left it off by up to half a millisecond for good. Measured on a cabled 2x2 link at 20 MHz:
-                 * after srsUE wrote a few milliseconds late (CPU load), the catch-up ended on a reading of
-                 * the estimate that was early by its noise, and the uplink stayed 4 buffers (180 us) late,
-                 * the estimate reading it (median -190 us) but within the tolerance: the base station no
-                 * longer decoded it. So a drift beyond strict_tolerance_ns that persists over a few checks
-                 * (the noise of the estimate is isolated readings, below 80 us late when on time) is
-                 * corrected too: late by a catch-up, early by a stamp (the gate holds it). */
-                const long long strict_tolerance_ns = 100000;
-                const int strict_checks = 4;
-                bool late  = drift_ns < -late_tolerance_ns;
-                bool early = drift_ns > early_tolerance_ns;
-                if (_tx_stream.strict_timing && !_tx_stream.hw_catchup && _tx_stream.hw_check_ref_valid) {
-                    _tx_stream.hw_late_checks  = (drift_ns < -strict_tolerance_ns) ? _tx_stream.hw_late_checks + 1 : 0;
-                    _tx_stream.hw_early_checks = (drift_ns >  strict_tolerance_ns) ? _tx_stream.hw_early_checks + 1 : 0;
-                    late  = late  || _tx_stream.hw_late_checks  >= strict_checks;
-                    early = early || _tx_stream.hw_early_checks >= strict_checks;
-                }
-                if (late || (_tx_stream.hw_catchup && drift_ns < catchup_early_ns)) {
-                    _tx_stream.hw_late_checks = 0;
-                    _tx_stream.hw_early_checks = 0;
-                    _tx_stream.hw_catchup = true;
-                    hwNextAdvance(static_cast<long long>(returnedElems));
-                    /* The dropped samples belong to the burst: the next write still continues it, so the
-                     * catch-up goes on at every write (a new stamp would restart the 50 ms ageing of the
-                     * burst before each check, and a 15 ms catch-up would take about a second). */
-                    _tx_stream.hw_burst_samples += static_cast<long long>(returnedElems);
-                    _tx_stream.hw_check_count = 15; /* check again at the next write */
-                    _tx_stream.time_error = true;
-                    _tx_stream.status_time_ns = _tx_stream.hw_next_ns;
-                    return static_cast<int>(returnedElems);
-                }
-                if (_tx_stream.hw_catchup) {
-                    /* Caught up (slightly early): stamp the next buffer. */
-                    _tx_stream.hw_catchup     = false;
-                    _tx_stream.hw_burst_valid = false;
-                    _tx_stream.hw_restamp_on_time = true;
-                }
-                /* With an empty ring the estimate leaves the TX FIFO out and reads early by its size,
-                 * whatever the stream does: a base station then stamped its stream again at every
-                 * check, for as long as the ring stayed empty. No correction on that reading. */
-                if (early && (pending > 0 || _tx_stream.strict_timing)) {
-                    _tx_stream.hw_early_checks = 0;
-                    _tx_stream.hw_burst_valid = false;
-                    _tx_stream.hw_restamp_on_time = true; /* early: the gate holds the stamp */
-                }
-            }
-        }
-        if (!has_time && _tx_stream.hw_next_valid && !_tx_stream.hw_burst_valid) {
-            has_time = true;
-            timeNs = _tx_stream.hw_next_ns;
-        }
-        if (has_time) {
-            bool continues = false;
-            if (_tx_stream.hw_burst_valid) {
-                const long long expected_ns = _tx_stream.hw_burst_time_ns +
-                    samples_to_ns(_tx_stream.samplerate, _tx_stream.hw_burst_samples);
-                const long long tolerance_ns = samples_to_ns(_tx_stream.samplerate, 2);
-                continues = (timeNs >= expected_ns - tolerance_ns) && (timeNs <= expected_ns + tolerance_ns);
-            }
-            if (!continues) {
-                const long long now_ns = txCheckNowNs();
-                /* now_ns is the end of the last RX buffer the host read; an application pipelines its TX behind
-                 * it (srsUE: rx time + 3 ms, written by the worker of a slot read ~2.5 slots earlier, so ~0.5 ms
-                 * ahead of it). A new burst starts on an empty ring: two buffers of lead let the gate get it. */
-                const long long min_lead_ns = samples_to_ns(_tx_stream.samplerate,
-                    static_cast<long long>(2 * this->getStreamMTU(stream)));
-                bool too_late = (now_ns != 0 && timeNs < now_ns + min_lead_ns);
-                /* A base station (no tx_strict_timing) has nothing that corrects a burst that starts a
-                 * fraction of a buffer late, and the gate turns a late start into exactly that: it airs
-                 * zeros in place of the stamped buffer from the moment it arrives, so all the samples
-                 * behind it are late by the same amount, for good. Its terminals follow the downlink,
-                 * and their uplink then misses its receive windows.
-                 * now_ns lags the board time by the delivery of the RX buffers (0.6 to 1 ms measured at
-                 * 11.52 MSPS): a lead of two buffers against it can already be late. When the call is
-                 * close, read the board clock: one register access, at a burst start only. */
-                if (!too_late && !_tx_stream.strict_timing && now_ns != 0 && timeNs < now_ns + 3 * min_lead_ns) {
-                    try {
-                        const long long board_ns = this->getHardwareTime("") -
-                            _rx_stream.grid_offset_ns.load(std::memory_order_relaxed);
-                        too_late = (timeNs < board_ns + min_lead_ns);
-                    } catch (const std::exception &) {
-                    }
-                }
-                if (too_late) {
-                    _tx_stream.hw_burst_valid = false;
-                    hwNextSet(timeNs);
-                    hwNextAdvance(static_cast<long long>(returnedElems));
-                    _tx_stream.time_error = true;
-                    _tx_stream.status_time_ns = timeNs;
-                    return static_cast<int>(returnedElems);
-                }
-            }
-        }
-    }
-
     if (returnedElems == 0) {
         if (forceFlush) {
-            if (flags & SOAPY_SDR_END_BURST) {
+            if (flags & SOAPY_SDR_END_BURST)
                 _tx_stream.remainderFlags |= SOAPY_SDR_END_BURST;
-                /* The next timed write starts a burst. */
-                _tx_stream.hw_burst_valid = false;
-            }
             int ret = submitTxRemainder(stream, true);
             if (ret < 0)
                 return ret;
@@ -2596,89 +2391,6 @@ int SoapyLiteXM2SDR::writeStream(
             if (ret < 0)
                 return ret;
             markTxRemainderTime(_tx_stream.tx_next_time_ns);
-        } else if (_tx_stream.timed_tx_hardware) {
-            /* The gate of the FPGA drops a buffer that reaches it after its time, without any
-             * tolerance. In a continuous stream (srsRAN: one timed write per subframe) a buffer
-             * reaches the gate when the previous one ends, a few clock cycles after its own
-             * time: stamped, it would be dropped. Only the first buffer of a burst is stamped;
-             * a timed write that starts where the previous one ended continues the burst, and
-             * its samples follow without a stamp. */
-            bool continues_burst = false;
-            long long gap_ns = 0;
-            if (_tx_stream.hw_burst_valid) {
-                const long long expected_ns = _tx_stream.hw_burst_time_ns +
-                    samples_to_ns(_tx_stream.samplerate, _tx_stream.hw_burst_samples);
-                const long long tolerance_ns = samples_to_ns(_tx_stream.samplerate, 2);
-                gap_ns = timeNs - expected_ns;
-                continues_burst = (gap_ns >= -tolerance_ns) && (gap_ns <= tolerance_ns);
-            }
-            /* A timed write that starts before the end of the previous one, by up to one buffer, in
-             * the same burst: srsUE moves its next subframe earlier by each change of its timing
-             * advance (a few to a few tens of samples). Stamped, the partial buffer would carry a
-             * time a few samples in the past: the gate drops it as late, and the burst loses a
-             * buffer and its timing (measured on a cabled link: the uplink then aired 4 buffers
-             * late, beyond what the base station tracks, and the terminal lost its connection).
-             * The new samples overwrite the end of the previous write instead, as on a radio that
-             * keeps its time: the current buffer is rewound by the overlap and, for an overlap
-             * longer than what it holds, the first samples of the write are skipped (their air time
-             * is in buffers already submitted). */
-            if (!continues_burst && _tx_stream.hw_burst_valid && gap_ns < 0) {
-                const long long overlap = std::llround(
-                    static_cast<double>(-gap_ns) * _tx_stream.samplerate / 1e9);
-                if (overlap <= static_cast<long long>(this->getStreamMTU(stream))) {
-                    size_t rewind = 0;
-                    if (_tx_stream.remainderHandle >= 0) {
-                        rewind = std::min(static_cast<size_t>(overlap), _tx_stream.remainderOffset);
-                        _tx_stream.remainderOffset -= rewind;
-                        _tx_stream.remainderSamps  += rewind;
-                    }
-                    _tx_stream.hw_burst_samples -= static_cast<long long>(rewind);
-                    tx_skip = std::min(static_cast<size_t>(overlap) - rewind, returnedElems);
-                    continues_burst = true;
-                }
-            }
-            /* A timed write after a gap, in the same burst (srsUE: timed writes without
-             * END_BURST): the samples of the partial buffer already went with the previous
-             * write, and that buffer already has its stamp. Appended, the new samples would go
-             * out early by the gap. A gap that ends within the current buffer is filled with
-             * zeros, the burst goes on; a longer one ends the buffer (zero tail) and the new
-             * samples start a new stamped buffer. */
-            if (!continues_burst && _tx_stream.hw_burst_valid && gap_ns > 0 &&
-                _tx_stream.remainderHandle >= 0 && _tx_stream.remainderOffset > 0) {
-                const size_t gap_samps = ns_to_samples_ceil(_tx_stream.samplerate, gap_ns);
-                if (gap_samps < _tx_stream.remainderSamps) {
-                    int zret = appendTxZeros(stream, gap_samps, timeoutUs);
-                    if (zret < 0)
-                        return zret;
-                    _tx_stream.hw_burst_samples += static_cast<long long>(gap_samps);
-                    continues_burst = true;
-                } else {
-                    int fret = submitTxRemainder(stream, true);
-                    if (fret < 0)
-                        return fret;
-                }
-            }
-            int ret = ensureTxRemainderBuffer(stream, timeoutUs);
-            if (ret < 0)
-                return ret;
-            if (!continues_burst) {
-                /* A new burst within a running activation (after an underflow, a write dropped as too late, an end
-                 * of burst) can start late by less than the drift tolerance: then nothing would correct it, and a
-                 * terminal that transmits even a fraction of a millisecond late is not decoded at all. Catch up to
-                 * slightly early once and stamp again, whatever the estimate (a few hundred microseconds of samples
-                 * at most). Not for the re-stamps of the check itself, which are on time or early. */
-                if (_tx_stream.strict_timing && _tx_stream.hw_check_ref_valid && !_tx_stream.hw_restamp_on_time)
-                    _tx_stream.hw_catchup = true;
-                _tx_stream.hw_restamp_on_time = false;
-                markTxRemainderTime(timeNs);
-                /* Keep the on-time reference: a burst that starts late (e.g. the application
-                 * ends and restarts its burst while the ring still holds earlier samples) is
-                 * caught up by dropping samples, and a reference measured during that catch-up
-                 * (accepted up to 2 ms off) would make the remaining lateness the new "on time". */
-                _tx_stream.hw_burst_valid   = true;
-                _tx_stream.hw_burst_time_ns = timeNs;
-                _tx_stream.hw_burst_samples = 0;
-            }
         } else {
             int ret = ensureTxRemainderBuffer(stream, timeoutUs);
             if (ret < 0)
@@ -2687,27 +2399,16 @@ int SoapyLiteXM2SDR::writeStream(
         }
     }
 
-    int ret = appendTxSamples(stream, buffs, returnedElems - tx_skip, tx_skip, forceFlush, timeoutUs);
+    int ret = appendTxSamples(stream, buffs, returnedElems, 0, forceFlush, timeoutUs);
     if (ret < 0)
         return ret;
 
-    /* The skipped samples of an overlapping write are consumed too. */
-    const int accepted = ret + static_cast<int>(tx_skip);
-    if (_tx_stream.hw_burst_valid)
-        _tx_stream.hw_burst_samples += ret;
-    if (_tx_stream.timed_tx_hardware && _tx_stream.hw_next_valid) {
-        /* A time given by the application is a new origin; the stream's own time (a buffer stamped by the
-         * driver) is not: the count goes on from the last one. */
-        if (has_time && timeNs != _tx_stream.hw_next_ns)
-            hwNextSet(timeNs);
-        hwNextAdvance(static_cast<long long>(accepted));
-    }
+    const int accepted = ret;
     /* srsRAN can end a burst with less than one MTU; submit that tail now. */
     if (forceFlush && static_cast<size_t>(accepted) == returnedElems) {
         if (flags & SOAPY_SDR_END_BURST)
             _tx_stream.remainderFlags |= SOAPY_SDR_END_BURST;
-        /* The rest of the buffer is sent as zeros: the next timed write starts a burst. */
-        _tx_stream.hw_burst_valid = false;
+        /* The rest of the buffer is sent as zeros. */
         ret = submitTxRemainder(stream, true);
         if (ret < 0 && accepted == 0)
             return ret;
