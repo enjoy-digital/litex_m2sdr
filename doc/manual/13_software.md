@@ -113,6 +113,8 @@ buffers of 8192 bytes and one interrupt every 8 buffers.
 | `dma_buffer_count` | 256 | Ring depth: a power of two, 2 to 256 |
 | `dma_buffer_size` | 8192 | Buffer size in bytes, one value per DMA channel |
 | `dma_buffer_per_irq` | 8 | Buffers per interrupt, one value per DMA channel |
+| `dma_rx_buffer_per_irq` | 0 | Buffers per interrupt for RX only, one value per DMA channel (0: `dma_buffer_per_irq`) |
+| `dma_tx_buffer_per_irq` | 0 | Buffers per interrupt for TX only, one value per DMA channel (0: `dma_buffer_per_irq`) |
 | `ptm_offset_ns` | -500 | Offset applied to the board time read by PCIe PTM |
 
 A buffer size is a multiple of 64 bytes, under 16 MiB, and either a multiple of the page size
@@ -124,6 +126,9 @@ below it. The driver checks these rules at load time and prints the geometry it 
 sudo insmod m2sdr.ko dma_buffer_count=8 dma_buffer_per_irq=2
 # Two DMA channels (--pcie-dmas=2): one value per channel.
 sudo insmod m2sdr.ko dma_buffer_size=8192,512 dma_buffer_per_irq=8,1
+# An interrupt per RX buffer (each RX buffer reaches the application as soon as it is
+# written), TX keeping one interrupt every 8 buffers.
+sudo insmod m2sdr.ko dma_rx_buffer_per_irq=1
 dmesg | grep DMA
 ```
 

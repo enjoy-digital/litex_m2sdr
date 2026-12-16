@@ -433,6 +433,8 @@ At 30.72 MSPS in 2T2R and SC16, a sample of both channels takes 8 bytes. The def
 **Short ring.** Three parameters of the kernel module set the ring. `dma_buffer_count` is the
 depth of the ring, a power of two from 2 to 256. `dma_buffer_size` is the size of a buffer and
 `dma_buffer_per_irq` the number of buffers per interrupt; both are given per DMA channel.
+`dma_rx_buffer_per_irq` and `dma_tx_buffer_per_irq` set the number of buffers per interrupt of one
+direction only (0, the default, follows `dma_buffer_per_irq`).
 
 The number of buffers per interrupt must divide the depth of the ring and be smaller than it. A
 short ring absorbs less jitter of the host, so the application must be real-time.
