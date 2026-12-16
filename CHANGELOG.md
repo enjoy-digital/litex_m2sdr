@@ -18,6 +18,9 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**USB3 Streams And Flash Fixes**
+- The RX stream is stopped in the gateware before its USB transfers are cancelled: they were cancelled while the board was sending.
+- `m2sdr_util` SPI Flash commands over USB3: the LiteUSB handle was taken for an Etherbone one.
 **Kernel: Interrupt Rate Per Direction**
 - Module parameters `dma_rx_buffer_per_irq` and `dma_tx_buffer_per_irq` (per DMA channel, 0 = follow `dma_buffer_per_irq`, which keeps its meaning): `dma_rx_buffer_per_irq=1` hands each RX buffer to the application as soon as it is written while TX keeps one interrupt every 8 buffers. RX delivery lag at 23.04 MSPS 1T1R: p50 390 us / p99 679 us with one interrupt every 8 buffers, 13 / 16 us with `dma_rx_buffer_per_irq=1` (same as an interrupt per buffer both ways, with half the interrupts). Suggested in #200.
 

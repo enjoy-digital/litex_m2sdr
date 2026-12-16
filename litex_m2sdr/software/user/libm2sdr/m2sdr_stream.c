@@ -59,6 +59,8 @@
 /* Time for the RFIC RX FIFO (8192 words) to drain at the RFIC clock, at least twice the sample
  * rate: 7.5ms at the lowest sample rate (0.55MSPS). */
 #define M2SDR_LITEUSB_RX_START_DRAIN_US  10000
+/* RX stop: the packets in flight are received before the transfers are cancelled. */
+#define M2SDR_LITEUSB_RX_STOP_US         2000
 /* RX samples the gateware still holds once the host has stopped reading (FIFOs behind the Bulk IN
  * endpoint): 48KB measured, with a margin (see m2sdr_sync_rx_flush()). */
 #define M2SDR_LITEUSB_RX_BACKLOG_BYTES   (64*1024)
@@ -1086,10 +1088,14 @@ static int m2sdr_liteusb_rx_stream_deactivate(struct m2sdr_dev *dev)
 {
     int status = M2SDR_ERR_OK;
 
-    if (dev->usb_rx && liteusb_stream_stop(dev->usb_rx) != 0)
-        status = M2SDR_ERR_IO;
+    /* Gateware stopped first: no transfer is cancelled while the board is sending. */
     if (m2sdr_liteusb_set_enable(dev, CSR_USB3_CONTROL_RX_ENABLE_OFFSET, 0) != M2SDR_ERR_OK)
         status = M2SDR_ERR_IO;
+    if (dev->usb_rx) {
+        usleep(M2SDR_LITEUSB_RX_STOP_US);
+        if (liteusb_stream_stop(dev->usb_rx) != 0)
+            status = M2SDR_ERR_IO;
+    }
     if (m2sdr_reg_write(dev, CSR_CROSSBAR_DEMUX_SEL_ADDR, 0) != 0)
         status = M2SDR_ERR_IO;
     return status;
