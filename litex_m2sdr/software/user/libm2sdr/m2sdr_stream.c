@@ -33,7 +33,6 @@
 #define M2SDR_DMA_HEADER_SYNC_WORD 0x5aa55aa55aa55aa5ULL
 #define M2SDR_LITEETH_DEFAULT_SOCKET_BUFFER_BYTES (8 * 1024 * 1024)
 #define M2SDR_LITEETH_RX_RECOVERY_TIMEOUT_MS 50
-#define M2SDR_TIMEOUT_NOWAIT ((unsigned)-1)
 #define M2SDR_LITEETH_TX_DRAIN_DELAY_US 1000
 /* Time for the RFIC RX FIFO (8192 words) to drain at the RFIC clock, as M2SDR_LITEUSB_RX_START_DRAIN_US. */
 #define M2SDR_LITEETH_RX_START_DRAIN_US 10000
@@ -1724,6 +1723,10 @@ int m2sdr_stream_deactivate(struct m2sdr_dev *dev, enum m2sdr_direction directio
         return M2SDR_ERR_INVAL;
     if (direction != M2SDR_RX && direction != M2SDR_TX)
         return M2SDR_ERR_INVAL;
+    if (direction == M2SDR_TX)
+        m2sdr_tx_timed_reset(dev);
+    else
+        m2sdr_tx_timed_set_rx_time(dev, 0, 0);
 
     if (dev->transport == M2SDR_TRANSPORT_LITEPCIE) {
         /* Also clear the local enable flags: the wait helpers pass them to
@@ -1766,6 +1769,11 @@ int m2sdr_stream_activate(struct m2sdr_dev *dev, enum m2sdr_direction direction)
     dev->rx_grid_valid = 0; /* The RX sample grid restarts from the next stamp. */
     if (direction != M2SDR_RX && direction != M2SDR_TX)
         return M2SDR_ERR_INVAL;
+    /* The timed TX stream restarts (m2sdr_tx_timed_start()); a new RX stream has no RX time yet. */
+    if (direction == M2SDR_TX)
+        m2sdr_tx_timed_reset(dev);
+    else
+        m2sdr_tx_timed_set_rx_time(dev, 0, 0);
 
     if (dev->transport == M2SDR_TRANSPORT_LITEPCIE) {
         /* The kernel clears its ring counters across a stop/start cycle, so
@@ -2314,6 +2322,8 @@ uint64_t m2sdr_rx_grid_stamp(struct m2sdr_dev *dev, uint64_t hw_ns, unsigned wor
     }
     uint64_t time_ns = (uint64_t)m2sdr_samples_to_ns(dev->rx_grid_next, rate);
     dev->rx_grid_next += samples;
+    /* RX time of the timed TX stream (m2sdr_tx_timed.c): end of this buffer, grid offset. */
+    m2sdr_tx_timed_set_rx_time(dev, m2sdr_samples_to_ns(dev->rx_grid_next, rate), llround(dev->rx_grid_err));
     return time_ns;
 }
 

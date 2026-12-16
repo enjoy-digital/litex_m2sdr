@@ -1195,6 +1195,114 @@ int m2sdr_set_rx_sample_grid(struct m2sdr_dev *dev, int64_t sample_rate, unsigne
 int64_t m2sdr_samples_to_ns(int64_t samples, int64_t sample_rate);
 int64_t m2sdr_ns_to_samples(int64_t time_ns, int64_t sample_rate);
 
+/* Timed TX stream (hardware timed-TX gate, LitePCIe and LiteUSB).
+ *
+ * m2sdr_sync_tx() stamps the first DMA buffer of a timed call and leaves the rest to the gate. That
+ * is not enough for a continuous timed stream (a base station or a terminal writing one slot at a
+ * time with its air-time):
+ * - Only the first buffer of a burst can carry its air-time. The gate drops a buffer that reaches it
+ *   after its time, and in a continuous stream each buffer reaches the gate when the previous one
+ *   ends, a few cycles after its own time: a stamp on every buffer drops almost all of them.
+ * - So the buffers after the first one air at the pace of the DMA reader, whatever their time. A
+ *   stream that falls behind (the application or the host stalled, an underflow) stays late for
+ *   good, and a terminal that airs a fraction of a millisecond late is no longer decoded.
+ *
+ * m2sdr_tx_timed_write() is the TX path of the SoapySDR driver for these streams. It keeps its own
+ * partial DMA buffer, so calls of any size are packed into whole buffers:
+ * - A timed write that continues the previous one (its time is where the previous one ended, within
+ *   2 samples) continues the burst, without a new stamp. A write that starts up to one buffer before
+ *   that end overwrites the end of the previous one (a terminal moving its timing advance); a short
+ *   gap is filled with zeros; anything else starts a new stamped burst.
+ * - A burst that would start too late to be met is dropped here, as a radio drops late packets.
+ * - Now and then, it checks where the next sample will air: the board time plus what is queued
+ *   (the DMA ring ahead of the reader, its live position, and the TX FIFO of the gateware). Late:
+ *   samples are dropped until the stream is slightly early, then the next buffer is stamped again
+ *   (the gate holds it to its exact time). Early: the next buffer is stamped again.
+ * - Untimed writes after a timed one continue the stream's own time (counted in samples).
+ * - The check runs on the untimed writes of a burst (and on the buffers after the first one of a
+ *   long write): stamp the first write of each block (a subframe, a slot), not every write. Checking
+ *   the stamped writes too lost the uplink of a 5G terminal (srsUE) much more often.
+ *
+ * The board time of the check is the end of the last RX samples when an RX stream runs: from
+ * m2sdr_sync_rx() with the RX sample grid on (m2sdr_set_rx_sample_grid()), or as given by the
+ * application with m2sdr_tx_timed_set_rx_time(); else the board time register. TX times are on the
+ * RX sample grid in the first two cases: the offset between the grid and the board time is added to
+ * the stamps, as the gate compares with the board time.
+ *
+ * Use: configure the TX stream with the TX header and zero-copy (m2sdr_sync_config_ex() with
+ * tx_header_enable and zero_copy), m2sdr_stream_activate(TX), m2sdr_tx_timed_start(), then
+ * m2sdr_tx_timed_write(). Each m2sdr_stream_activate()/deactivate() of the TX stream resets the
+ * timed stream (the partial buffer is dropped): call m2sdr_tx_timed_start() again after it. */
+
+/* The last samples of the call end a burst: the partial buffer is sent (zero tail), and the next
+ * timed write starts a new stamped burst. */
+#define M2SDR_META_FLAG_END_BURST (1u << 1)
+
+struct m2sdr_tx_timed_params {
+    /* TX sample rate (Hz). */
+    int64_t sample_rate;
+    /* Channels interleaved in the TX stream (1 in 1T1R, 2 in 2T2R): a sample time is that many
+     * stream words. */
+    unsigned channels;
+    /* Terminal timing: a terminal must air within the cyclic prefix. The on-time reference of the
+     * check is measured only after a stamp held by the gate, a drift beyond 100 us that persists
+     * over a few checks is corrected, and a burst restarted within the activation catches up to
+     * slightly early. Off: the tolerances are 500 us (a base station: its terminals follow it). */
+    bool strict;
+    /* Gate offset set with m2sdr_set_tx_offset() minus the actual TX pipeline latency (ns), when an
+     * explicit offset is used: the check then expects the samples that much early. 0 when the
+     * offset is the pipeline latency. */
+    int64_t gate_offset_error_ns;
+};
+
+struct m2sdr_tx_timed_stats {
+    uint64_t writes;             /* calls of m2sdr_tx_timed_write() */
+    uint64_t time_errors;        /* writes dropped, all or in part, because too late */
+    uint64_t dropped_samples;    /* samples dropped: too late, or to catch up */
+    uint64_t catchups;           /* catch-ups (dropping until slightly early) started */
+    uint64_t restamps;           /* buffers stamped again by the check (early, or caught up) */
+    uint64_t underflows;         /* DMA ring underflows (the reader passed the fill position) */
+    uint64_t checks;             /* checks made */
+    int64_t  last_time_error_ns; /* time of the first sample of the last write dropped */
+    int      ref_valid;          /* the check has its on-time reference */
+    int64_t  ref_ns;             /* bias of the estimate when on time */
+    int64_t  last_drift_ns;      /* last drift found (positive: early) */
+};
+
+void m2sdr_tx_timed_params_init(struct m2sdr_tx_timed_params *params);
+
+/* Start (or restart) the timed stream: call after m2sdr_stream_activate(TX). M2SDR_ERR_UNSUPPORTED
+ * without the TX header or zero-copy, or on LiteEth. */
+int m2sdr_tx_timed_start(struct m2sdr_dev *dev, const struct m2sdr_tx_timed_params *params);
+
+/* Write num_samples sample times (interleaved stream words in the TX format), meta optional:
+ * M2SDR_META_FLAG_HAS_TIME with the air-time of the first sample (ns, on the RX sample grid when it
+ * is on), M2SDR_META_FLAG_END_BURST. Returns the sample times consumed (including the ones dropped
+ * as late: m2sdr_tx_timed_get_stats() counts them), or an error: M2SDR_ERR_TIMEOUT (no DMA buffer
+ * within timeout_ms, 0 = the configured timeout), M2SDR_ERR_UNDERFLOW (the DMA reader passed the
+ * fill position: the stream is stamped again at the next write, call again). Returns fewer than
+ * num_samples only on such an error after some samples were taken. timeout_ms =
+ * M2SDR_TX_TIMED_NOWAIT: do not wait for a DMA buffer. */
+#define M2SDR_TX_TIMED_NOWAIT ((unsigned)-1)
+int m2sdr_tx_timed_write(struct m2sdr_dev *dev, const void *samples, unsigned num_samples,
+                         const struct m2sdr_metadata *meta, unsigned timeout_ms);
+
+/* Same, with the samples written by a callback into the DMA buffer: fill(ctx, dst, offset, count)
+ * writes count sample times, from sample time 'offset' of the call, at dst (interleaved stream words
+ * in the TX format). For applications that convert their samples (no extra copy). */
+typedef void (*m2sdr_tx_fill_fn)(void *ctx, void *dst, unsigned offset, unsigned count);
+int m2sdr_tx_timed_write_fn(struct m2sdr_dev *dev, m2sdr_tx_fill_fn fill, void *ctx,
+                            unsigned num_samples, const struct m2sdr_metadata *meta,
+                            unsigned timeout_ms);
+
+/* Board time of the end of the last RX samples the application read (ns, on its RX sample grid),
+ * and the offset of that grid from the board time (board time minus grid time, ns), for an
+ * application that reads RX through m2sdr_get_buffer() with its own sample grid. rx_end_ns = 0:
+ * none (the board time register is read). Thread safe against the TX calls. */
+void m2sdr_tx_timed_set_rx_time(struct m2sdr_dev *dev, int64_t rx_end_ns, int64_t grid_offset_ns);
+
+int m2sdr_tx_timed_get_stats(struct m2sdr_dev *dev, struct m2sdr_tx_timed_stats *stats);
+
 /* Zero-copy buffer API.
  *
  * These helpers expose backend-owned buffers directly. RX buffers must be
