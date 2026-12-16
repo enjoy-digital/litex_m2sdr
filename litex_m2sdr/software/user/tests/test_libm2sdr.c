@@ -546,11 +546,15 @@ static int test_liteusb_links(void)
         {.name = "link4", .vid = 0xffff, .pid = 4},
     };
 
-    for (int i = 0; i < 4; i++)
-        if (liteusb_register_link(&links[i]) != 0)
-            return -1;
-    /* A link already there is accepted, a fifth one is not. */
-    return (liteusb_register_link(&links[0]) == 0 && liteusb_register_link(&links[4]) < 0) ? 0 : -1;
+    int n = 0;
+
+    /* 4 links, a board package can have registered some: at least one free, never the fifth. */
+    while (n < 5 && liteusb_register_link(&links[n]) == 0)
+        n++;
+    if (n == 0 || n == 5)
+        return -1;
+    /* A link already there is accepted. */
+    return liteusb_register_link(&links[0]) == 0 ? 0 : -1;
 }
 #endif
 
