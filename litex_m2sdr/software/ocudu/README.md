@@ -21,7 +21,8 @@ Measured over RF cables with 30 dB attenuators against srsUE (2026-12-17):
 - FDD: 20 sessions of 20 attached, in 8 to 10 s (8 of 14 before the correction of the missed stamps in libm2sdr).
 - TCP 45.5 Mbit/s DL / 52 to 57 UL, UDP 45.1 / 34.7 (45 and 35 offered), at DL MCS 24.
 - TDD (band n39, 6 DL / 3 UL slots, DL MCS 24, default `tx_offset`): 11 sessions of 11 attached, TCP 25.5 to 26.0
-  Mbit/s DL / 18.6 to 19.2 UL, the same as srsRAN Project through the SoapySDR driver.
+  Mbit/s DL / 18.6 to 19.2 UL, close to srsRAN Project through the SoapySDR driver (25.9 to 26.0 / 19.5).
+  UDP DL is lower: 20.5 to 23.7 Mbit/s against 26.7, not explained yet.
 - At DL MCS 28 the srsUE host (Core i5-6500T) is too slow: its uplink reaches the TX gate late and is lost. The
   same happens with srsRAN Project in place of OCUDU.
 
