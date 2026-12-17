@@ -259,6 +259,19 @@ The setting is lost at reboot. Make it persistent with the mechanism of the dist
 systemd unit or `cpufrequtils` for example. [Workflows](#workflows) covers the real-time setups:
 small DMA rings, interrupt pinning and isolated cores.
 
+### GPU runtime power management {#gs-gpu-pm}
+
+On a host with an Intel GPU (`i915` driver), the GPU goes in and out of runtime suspend and looks for
+displays every few seconds. On an 11th generation Core i7, this held the real-time threads of a 5G
+base station up for 1 to 2 ms. An application that writes its TX less than 1 ms ahead, as this one
+does, then has TX underflows: 52 in 220 s, and none in 220 s with the GPU kept awake:
+
+```sh
+echo on | sudo tee /sys/class/drm/card*/device/power/control
+```
+
+The setting is lost at reboot. `auto` restores the default.
+
 ### PCIe lanes {#gs-lanes}
 
 PCIe Gen2 x1 is enough for 2T2R at 61.44 MSPS, with the small margin that

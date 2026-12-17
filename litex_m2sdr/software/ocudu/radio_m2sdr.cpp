@@ -67,6 +67,8 @@
 #include <string>
 #include <vector>
 #include <chrono>
+#include <cstdarg>
+#include <thread>
 
 using namespace ocudu;
 
@@ -143,6 +145,61 @@ int16_t to_m2sdr(int16_t v, int shift)
   return static_cast<int16_t>(std::clamp(x, -2047, 2047));
 }
 
+/* Prints the debug reports of the real-time threads from a thread of its own: a write from such a thread to
+ * stderr, redirected to a file, can wait 2 to 3 ms for the journal of the file system (seen in a kernel
+ * trace), and the PHY writes its blocks less than 1 ms ahead. */
+class debug_reporter
+{
+public:
+  enum slot { RX = 0, TX = 1 };
+
+  ~debug_reporter()
+  {
+    if (worker.joinable()) {
+      stop = true;
+      worker.join();
+    }
+  }
+
+  void start()
+  {
+    worker = std::thread([this]() {
+      while (!stop) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        for (line& l : lines) {
+          if (l.full.load(std::memory_order_acquire)) {
+            std::fputs(l.text, stderr);
+            l.full.store(false, std::memory_order_release);
+          }
+        }
+      }
+    });
+  }
+
+  /* From one real-time thread per slot. Never waits: the report is lost if the previous one is still there. */
+  __attribute__((format(printf, 3, 4))) void post(slot s, const char* fmt, ...)
+  {
+    line& l = lines[s];
+    if (l.full.load(std::memory_order_acquire)) {
+      return;
+    }
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(l.text, sizeof(l.text), fmt, args);
+    va_end(args);
+    l.full.store(true, std::memory_order_release);
+  }
+
+private:
+  struct line {
+    char              text[320] = {};
+    std::atomic<bool> full      = {false};
+  };
+  line              lines[2];
+  std::atomic<bool> stop = {false};
+  std::thread       worker;
+};
+
 /* Shared device state. */
 struct m2sdr_device_ctx {
   m2sdr_dev*             dev      = nullptr;
@@ -153,6 +210,7 @@ struct m2sdr_device_ctx {
   std::atomic<bool>      stopping = {false};
   radio_event_notifier*  notifier = nullptr;
   bool                   debug    = false; /* debug=1: per-second timing report on stderr. */
+  debug_reporter         reporter;
   int                    rx_shift = default_sample_shift;
   int                    tx_shift = default_sample_shift;
   /* First sample delivered to OCUDU (start(init_time)): the samples before it are dropped, as a
@@ -215,9 +273,10 @@ public:
           dbg_age_max       = std::max(dbg_age_max, age);
           dbg_age_min       = std::min(dbg_age_min, age);
           if (++dbg_bufs >= static_cast<uint64_t>(ctx.rate / ctx.samples)) {
-            std::fprintf(stderr, "[M2SDR] RX: buffer age at delivery %.0f..%.0f us, sample grid steps %llu\n",
-                         dbg_age_min * 1e6 / ctx.rate, dbg_age_max * 1e6 / ctx.rate,
-                         static_cast<unsigned long long>(dbg_steps));
+            ctx.reporter.post(debug_reporter::RX,
+                              "[M2SDR] RX: buffer age at delivery %.0f..%.0f us, sample grid steps %llu\n",
+                              dbg_age_min * 1e6 / ctx.rate, dbg_age_max * 1e6 / ctx.rate,
+                              static_cast<unsigned long long>(dbg_steps));
             dbg_bufs = 0; dbg_age_max = INT64_MIN; dbg_age_min = INT64_MAX;
           }
         }
@@ -379,14 +438,14 @@ public:
       if (dbg_samples >= static_cast<uint64_t>(ctx.rate)) {
         uint32_t uf = 0;
         m2sdr_get_tx_underflow(ctx.dev, &uf);
-        std::fprintf(stderr,
-                     "[M2SDR] TX: longest write %.0f us, late writes %llu, missed stamps %llu, catch-ups %llu, new stamps %llu, "
-                     "underflows %llu, drift %+.1f us (ref %s), gate underflows %u\n",
-                     dbg_block_max, static_cast<unsigned long long>(st.time_errors),
-                     static_cast<unsigned long long>(st.missed_stamps),
-                     static_cast<unsigned long long>(st.catchups), static_cast<unsigned long long>(st.restamps),
-                     static_cast<unsigned long long>(st.underflows), st.last_drift_ns / 1e3, st.ref_valid ? "set" : "none",
-                     uf);
+        ctx.reporter.post(debug_reporter::TX,
+                          "[M2SDR] TX: longest write %.0f us, late writes %llu, missed stamps %llu, catch-ups %llu, new stamps %llu, "
+                          "underflows %llu, drift %+.1f us (ref %s), gate underflows %u\n",
+                          dbg_block_max, static_cast<unsigned long long>(st.time_errors),
+                          static_cast<unsigned long long>(st.missed_stamps),
+                          static_cast<unsigned long long>(st.catchups), static_cast<unsigned long long>(st.restamps),
+                          static_cast<unsigned long long>(st.underflows), st.last_drift_ns / 1e3, st.ref_valid ? "set" : "none",
+                          uf);
         dbg_samples = 0; dbg_block_max = 0;
       }
     }
@@ -461,6 +520,9 @@ public:
     ctx.rate     = std::llround(config.sampling_rate_Hz);
     const kwargs args = parse_args(config.args);
     ctx.debug         = arg_or(args, "debug", "0") != "0";
+    if (ctx.debug) {
+      ctx.reporter.start();
+    }
     ctx.rx_shift      = std::clamp(std::atoi(arg_or(args, "rx_shift", "0").c_str()), 0, 4);
     ctx.tx_shift      = std::clamp(std::atoi(arg_or(args, "tx_shift", "0").c_str()), 0, 4);
     ctx.tx_late_margin =

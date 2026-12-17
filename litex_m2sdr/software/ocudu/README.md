@@ -52,5 +52,9 @@ ru_sdr:
     tx_gain_backoff: 34   # samples are 12-bit both ways, as through SoapySDR
 ```
 
+OCUDU writes its downlink less than 1 ms ahead of its air-time (the limit is in its lower PHY), so a host stall of
+that length empties the TX ring, whatever `tx_ring_buffers` is. On a host with an Intel GPU, keep the GPU out of
+runtime suspend: see "GPU runtime power management" in the getting started chapter of the manual.
+
 The device arguments are listed at the top of `radio_m2sdr.cpp` (`debug=1` prints a per-second RX/TX
 timing report).
