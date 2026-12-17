@@ -15,14 +15,14 @@ only, so it lives here, next to the SoapySDR driver, and builds against both tre
   seconds (the board time drifts by a few ppb against the sample clock): the plugin absorbs these steps, and only
   reports lost buffers as overflows.
 
-Measured (2026-12-16):
+Measured over RF cables with 30 dB attenuators against srsUE (2026-12-17):
 
-- Over RF cables with 30 dB attenuators against srsUE, before the correction of the missed stamps in libm2sdr:
-  attach at the first preamble (PRACH TA 21-22 us), TCP 45.6 Mbit/s DL / 55.0 UL, but only 8 of 14 sessions
-  attached. Not measured again since.
-- Downlink air-time in AD9361 digital loopback, with that correction: on time at least 98.9 % of the time in 20
-  starts of 20. Before, 13 starts of 16 ended 0.1 to 1.1 ms late, which moves the preambles of the terminals by as
-  much.
+- 20 sessions of 20 attached, in 8 to 10 s (8 of 14 before the correction of the missed stamps in libm2sdr).
+- TCP 45.5 Mbit/s DL / 52 to 57 UL, UDP 45.1 / 34.7 (45 and 35 offered), at DL MCS 24.
+- At DL MCS 28 the srsUE host (Core i5-6500T) is too slow: its uplink reaches the TX gate late and is lost. The
+  same happens with srsRAN Project in place of OCUDU.
+
+In AD9361 digital loopback, the downlink is on time at least 98.9 % of the time in 20 starts of 20.
 
 ## Build
 
