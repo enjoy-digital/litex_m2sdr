@@ -5,7 +5,8 @@ OCUDU loads out-of-tree radios by name: with `device_driver: m2sdr` in the `ru_s
 `ocudu::create_dynamic_radio_factory()`. This plugin implements that radio on the public `libm2sdr` API
 only, so it lives here, next to the SoapySDR driver, and builds against both trees.
 
-**Status: prototype, working.** It has been run as a 20 MHz FDD cell (1T1R, 23.04 MSPS) only.
+**Status: prototype, working.** Run as 20 MHz FDD and TDD cells in 1T1R at 23.04 MSPS. 2T2R is checked in loopback
+only.
 
 - **TX** goes through the timed TX stream of libm2sdr (`m2sdr_tx_timed_write_fn()`), which keeps a continuous
   timed stream on its air-times as the SoapySDR driver does. A block that is already late when OCUDU hands it over
@@ -17,12 +18,16 @@ only, so it lives here, next to the SoapySDR driver, and builds against both tre
 
 Measured over RF cables with 30 dB attenuators against srsUE (2026-12-17):
 
-- 20 sessions of 20 attached, in 8 to 10 s (8 of 14 before the correction of the missed stamps in libm2sdr).
+- FDD: 20 sessions of 20 attached, in 8 to 10 s (8 of 14 before the correction of the missed stamps in libm2sdr).
 - TCP 45.5 Mbit/s DL / 52 to 57 UL, UDP 45.1 / 34.7 (45 and 35 offered), at DL MCS 24.
+- TDD (band n39, 6 DL / 3 UL slots, DL MCS 24, default `tx_offset`): 11 sessions of 11 attached, TCP 25.5 to 26.0
+  Mbit/s DL / 18.6 to 19.2 UL, the same as srsRAN Project through the SoapySDR driver.
 - At DL MCS 28 the srsUE host (Core i5-6500T) is too slow: its uplink reaches the TX gate late and is lost. The
   same happens with srsRAN Project in place of OCUDU.
 
-In AD9361 digital loopback, the downlink is on time at least 98.9 % of the time in 20 starts of 20.
+In AD9361 digital loopback, the downlink is on time at least 98.9 % of the time in 20 starts of 20
+in 1T1R, and 99.6 % in 6 starts of 6 in 2T2R, each channel on its own port. A 2T2R cell has not been run with a
+terminal: the NR mode of srsUE has one antenna, and it does not attach to one (nor to the same cell of srsRAN Project).
 
 ## Build
 
