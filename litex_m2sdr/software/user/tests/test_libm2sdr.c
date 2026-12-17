@@ -1048,7 +1048,7 @@ static int test_rx_sample_grid(void)
  * just after the submit (empty ring). The reader reads a buffer into the TX FIFO of the gateware
  * when there is room, SIM_FIFO_NS before it airs (a little less than the full FIFO the check
  * counts), or at once. The gate holds a stamped buffer until its time and drops it when it would
- * air after it. A buffer asked for after the reader passed the last one written reports an
+ * air after it, zeros in its place. A buffer asked for after the reader passed the last one written reports an
  * underflow, as the ring does. Each sample holds its index in the application's stream (+1, 0 =
  * zeros): the air time of every buffer is checked against the time the application wanted for its
  * samples. */
@@ -1075,6 +1075,12 @@ struct sim_tx {
 
 static struct sim_tx sim;
 
+/* The stamped buffer 'sim_delay_stamp' (1 = first) reaches the gate 'sim_delay_ns' later. */
+static unsigned sim_delay_stamp;
+static int64_t  sim_delay_ns;
+/* The stamped buffer 'sim_lose_stamp' goes in a slot the reader has passed: it does not air. */
+static unsigned sim_lose_stamp;
+
 static int sim_get_buffer(struct m2sdr_dev *dev, void **buffer, unsigned *words, unsigned timeout_ms)
 {
     (void)dev; (void)timeout_ms;
@@ -1096,19 +1102,25 @@ static int sim_submit_buffer(struct m2sdr_dev *dev, void *buffer, unsigned words
             sim.air_end += sim.shift_ns;
         sim.shift_ns = 0;
     }
+    const int timed = meta && (meta->flags & M2SDR_META_FLAG_HAS_TIME);
+    if (timed && ++sim.stamps == sim_delay_stamp)
+        sim.now += sim_delay_ns;
+    if (timed && sim.stamps == sim_lose_stamp)
+        return M2SDR_ERR_OK;
     int64_t air = sim.air_end > sim.now + SIM_LAT_NS ? sim.air_end : sim.now + SIM_LAT_NS;
-    if (meta && (meta->flags & M2SDR_META_FLAG_HAS_TIME)) {
-        sim.stamps++;
+    int dropped = 0;
+    if (timed) {
         if ((int64_t)meta->timestamp < air) {
             sim.drops++;     /* late at the gate: dropped, zeros in its place */
-            return M2SDR_ERR_OK;
+            dropped = 1;
+        } else {
+            air = (int64_t)meta->timestamp;
         }
-        air = (int64_t)meta->timestamp;
     }
     sim.air_end = air + SIM_BUF_NS;
     if (sim.nsubmit < SIM_BUFS)
         sim.read_start[sim.nsubmit++] = air - SIM_FIFO_NS > sim.now ? air - SIM_FIFO_NS : sim.now;
-    for (unsigned i = 0; i < SIM_WORDS; i++) {
+    for (unsigned i = 0; i < SIM_WORDS && !dropped; i++) {
         if (!w[i])
             continue;
         const int64_t want = sim.t0 + m2sdr_samples_to_ns((int64_t)w[i] - 1, SIM_RATE);
@@ -1136,8 +1148,22 @@ static int sim_board_time(struct m2sdr_dev *dev, int64_t *time_ns)
     return M2SDR_ERR_OK;
 }
 
+static int sim_gate_drops(struct m2sdr_dev *dev, uint32_t *count)
+{
+    (void)dev;
+    *count = sim.drops;
+    return M2SDR_ERR_OK;
+}
+
+static int sim_slot_at_risk(struct m2sdr_dev *dev)
+{
+    (void)dev;
+    return sim.stamps + 1 == sim_lose_stamp;
+}
+
 static const struct m2sdr_tx_timed_ops sim_ops = {
-    sim_get_buffer, sim_submit_buffer, sim_pending_buffers, sim_board_time,
+    sim_get_buffer, sim_submit_buffer, sim_pending_buffers, sim_board_time, sim_gate_drops,
+    sim_slot_at_risk,
 };
 
 struct sim_app {
@@ -1248,6 +1274,37 @@ static int test_tx_timed(void)
         return 1;
     if (st.underflows != 1 || st.time_errors == 0 || st.dropped_samples == 0 || sim.max_err > 2)
         return 1;
+
+    /* The stamp of a burst reaches the gate late (the host preempted between the write and the DMA):
+     * the gate drops it and the samples behind it air late, by less than the tolerance. Caught up,
+     * and the reference is the one of an on-time stream: at the start (no reference yet), then
+     * after an underflow. */
+    for (int at_start = 0; at_start < 2; at_start++) {
+        int64_t ref_ns;
+        if (sim_run(&dev, 0, 1000, 3000000, -1, 0, 0, 0, &st) || !st.ref_valid)
+            return 1;
+        ref_ns = st.ref_ns;
+        sim_delay_stamp = at_start ? 1 : 2;
+        sim_delay_ns    = at_start ? 13200000 : 3200000;
+        int rc = sim_run(&dev, 0, 1000, 3000000, at_start ? -1 : 300, 4000000, 0, 0, &st);
+        sim_delay_stamp = 0;
+        if (rc || sim.drops != 1 || st.missed_stamps != 1 || st.catchups != 1 || sim.max_err > 2)
+            return 1;
+        if (!st.ref_valid || st.ref_ns - ref_ns > SIM_BUF_NS || ref_ns - st.ref_ns > SIM_BUF_NS)
+            return 1;
+    }
+
+    /* The new stamp of that catch-up is lost: no drop at the gate, the stream airs early. Stamped
+     * again. */
+    sim_delay_stamp = 2;
+    sim_delay_ns    = 3200000;
+    sim_lose_stamp  = 3;
+    {
+        int rc = sim_run(&dev, 0, 1000, 3000000, 300, 4000000, 0, 0, &st);
+        sim_delay_stamp = sim_lose_stamp = 0;
+        if (rc || sim.drops != 1 || st.missed_stamps != 1 || st.restamps != 2 || sim.max_err > 2)
+            return 1;
+    }
 
     /* Overlap (a terminal moving its timing advance 20 samples earlier) and gap (100 samples) in a
      * burst: still one stamp, the samples at their times. */

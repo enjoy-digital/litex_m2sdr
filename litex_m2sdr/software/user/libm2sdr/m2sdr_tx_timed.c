@@ -45,7 +45,7 @@
 #define M2SDR_TX_TIMED_STRICT_CHECKS       4
 /* Strict timing: an early stamp is made when the estimate reads this early (calibration). */
 #define M2SDR_TX_TIMED_CALIB_EARLY_NS      300000
-/* Without strict timing, the first reading is the reference when within this. */
+/* Without strict timing, the bias of an on-time stream is between minus this and 0. */
 #define M2SDR_TX_TIMED_PLAUSIBLE_BIAS_NS   2000000
 
 #define M2SDR_TX_TIMED_REF_SAMPLES \
@@ -108,11 +108,24 @@ static int tx_timed_dev_board_time(struct m2sdr_dev *dev, int64_t *time_ns)
     return M2SDR_ERR_OK;
 }
 
+static int tx_timed_dev_gate_drops(struct m2sdr_dev *dev, uint32_t *count)
+{
+    return m2sdr_get_tx_underflow(dev, count);
+}
+
+static int tx_timed_dev_slot_at_risk(struct m2sdr_dev *dev)
+{
+    int64_t pending = 0;
+    return tx_timed_dev_pending_buffers(dev, &pending) != M2SDR_ERR_OK || pending < 2;
+}
+
 static const struct m2sdr_tx_timed_ops tx_timed_dev_ops = {
     .get_buffer      = tx_timed_dev_get_buffer,
     .submit_buffer   = tx_timed_dev_submit_buffer,
     .pending_buffers = tx_timed_dev_pending_buffers,
     .board_time      = tx_timed_dev_board_time,
+    .gate_drops      = tx_timed_dev_gate_drops,
+    .slot_at_risk    = tx_timed_dev_slot_at_risk,
 };
 
 /* Helpers */
@@ -245,6 +258,7 @@ static int tx_buf_submit(struct m2sdr_dev *dev, int force)
         const int64_t stamp = t->buf_time_ns + __atomic_load_n(&t->rx_offset_ns, __ATOMIC_RELAXED);
         meta.flags     = M2SDR_META_FLAG_HAS_TIME;
         meta.timestamp = stamp > 0 ? (uint64_t)stamp : 0;
+        t->stamp_doubt = !t->strict && t->ops->slot_at_risk(dev);
     }
     int rc = t->ops->submit_buffer(dev, t->buf, (t->buf_off + t->buf_free) * t->channels, &meta);
     t->buf      = NULL;
@@ -331,10 +345,59 @@ static int tx_check(struct m2sdr_dev *dev, unsigned n)
     t->stats.checks++;
 
     const int64_t fifo_samples = M2SDR_TX_TIMED_FIFO_BYTES / t->sample_bytes;
-    const int64_t queued_ns    = tx_ns(t, pending * t->mtu + (pending > 0 ? fifo_samples : 0) + t->buf_off);
+    const int64_t queued       = pending * t->mtu + (pending > 0 ? fifo_samples : 0) + t->buf_off;
+    const int64_t queued_ns    = tx_ns(t, queued);
     const int64_t air_next_ns  = now_ns + queued_ns;
     const int64_t intended_ns  = t->next_ns - t->gate_error_ns;
     const int64_t estimate_ns  = intended_ns - air_next_ns;
+
+    /* Did the gate hold the stamp of this burst? When the stamped buffer reaches the gate after its
+     * time (the host was late between the write and the DMA), the gate airs zeros in its place and
+     * the samples behind it, not stamped, all air late by the same amount, for good. Only the first
+     * buffer of a burst is stamped, so a drop counted since the last look says exactly that. The
+     * estimate does not: within its tolerance nothing corrected it, and a reference taken on such a
+     * burst made its lateness the "on time". Measured on a 5G base station: the downlink 355 us late
+     * for a whole session; the terminals follow it, and their preambles are then not detected. */
+    int missed = 0;
+    if (!t->strict && t->stamp_unchecked) {
+        uint32_t drops = 0;
+        if (t->burst_samples - queued < 2 * (int64_t)t->mtu)
+            return 0; /* The stamped buffer has not been through the gate yet. */
+        if (t->ops->gate_drops(dev, &drops) == M2SDR_ERR_OK) {
+            missed        = drops != t->gate_drops;
+            t->gate_drops = drops;
+        }
+        if (missed) {
+            t->stamp_unchecked = 0;
+            t->stats.missed_stamps++;
+        } else if (pending > 0 && !t->catchup) {
+            /* Not dropped: this reading is the bias of an on-time stream, the reference. It is
+             * negative (the estimate counts the queue as airing at once) and moves by up to a buffer
+             * from one stamp to the next (phase between the TX and RX buffers). Anything else is a
+             * stamp that never reached the gate: written in a slot of the ring that the reader had
+             * just passed, the ring being nearly empty. The gate sees no stamp, drops nothing, and
+             * the stream airs early (measured: 743 us). Stamp again, the gate tells; the same
+             * reading twice is the bias. (With an empty ring the reading means nothing: wait.)
+             * A stamp written that close to the reader is not trusted on one plausible reading:
+             * measured, 203 us early taken as the reference, for seconds. */
+            const int64_t buffer_ns = tx_ns(t, t->mtu);
+            const int plausible = t->ref_valid ? llabs(estimate_ns - t->ref_ns) <= buffer_ns :
+                                  !t->stamp_doubt && estimate_ns <= 0 &&
+                                  estimate_ns > -M2SDR_TX_TIMED_PLAUSIBLE_BIAS_NS;
+            const int repeated  = t->held_valid && llabs(estimate_ns - t->held_ns) <= buffer_ns;
+            t->stamp_unchecked = 0;
+            t->held_valid      = 1;
+            t->held_ns         = estimate_ns;
+            if (!plausible && !repeated) {
+                t->burst_valid     = 0;
+                t->restamp_on_time = 1;
+                t->stats.restamps++;
+                return 0;
+            }
+            t->ref_valid = 1;
+            t->ref_ns    = estimate_ns;
+        }
+    }
 
     /* The on-time reference is the bias of the estimate. With strict timing it is measured only
      * when the stream is known to be exactly on time: after a stamp that the gate held, i.e. an
@@ -343,13 +406,7 @@ static int tx_check(struct m2sdr_dev *dev, unsigned n)
      * the reference for good. So, after an activation: drop samples until the stream is clearly
      * early, stamp the next buffer (held by the gate to its exact time), and take the reference at
      * the next checks. */
-    if (!t->ref_valid && !t->strict) {
-        /* Reference from the first check (the stream assumed on time). */
-        if (estimate_ns > -M2SDR_TX_TIMED_PLAUSIBLE_BIAS_NS && estimate_ns < M2SDR_TX_TIMED_PLAUSIBLE_BIAS_NS) {
-            t->ref_valid = 1;
-            t->ref_ns    = estimate_ns;
-        }
-    } else if (!t->ref_valid) {
+    if (t->strict && !t->ref_valid) {
         if (t->ref_pending) {
             /* The bias is negative (the estimate counts the queue as airing at once) and small;
              * anything else means the stamp was not held as expected: calibrate again. The
@@ -397,7 +454,7 @@ static int tx_check(struct m2sdr_dev *dev, unsigned n)
     /* Without a reference yet (far off, e.g. at start-up), the estimate itself. */
     const int64_t drift_ns = estimate_ns - (t->ref_valid ? t->ref_ns : 0);
     t->stats.last_drift_ns = drift_ns;
-    int late  = drift_ns < -M2SDR_TX_TIMED_LATE_TOLERANCE_NS;
+    int late  = missed || drift_ns < -M2SDR_TX_TIMED_LATE_TOLERANCE_NS;
     int early = drift_ns >  M2SDR_TX_TIMED_EARLY_TOLERANCE_NS;
     if (t->strict && !t->catchup && t->ref_valid) {
         t->late_checks  = (drift_ns < -M2SDR_TX_TIMED_STRICT_TOLERANCE_NS) ? t->late_checks + 1 : 0;
@@ -405,7 +462,10 @@ static int tx_check(struct m2sdr_dev *dev, unsigned n)
         late  = late  || t->late_checks  >= M2SDR_TX_TIMED_STRICT_CHECKS;
         early = early || t->early_checks >= M2SDR_TX_TIMED_STRICT_CHECKS;
     }
-    if (late || (t->catchup && drift_ns < M2SDR_TX_TIMED_CATCHUP_EARLY_NS)) {
+    /* Without a reference, the estimate reads an on-time stream late: 0 is early enough, and going
+     * further would drain the ring. */
+    const int64_t caught_up_ns = (t->strict || t->ref_valid) ? M2SDR_TX_TIMED_CATCHUP_EARLY_NS : 0;
+    if (late || (t->catchup && drift_ns < caught_up_ns)) {
         /* The dropped samples belong to the burst: the next write still continues it, so the
          * catch-up goes on at every write (a new stamp would restart the 50 ms ageing of the burst
          * before each check, and a 15 ms catch-up would take about a second). */
@@ -599,6 +659,7 @@ static int tx_write_one(struct m2sdr_dev *dev, m2sdr_tx_fill_fn fill, void *ctx,
                 t->catchup = 1;
             }
             t->restamp_on_time = 0;
+            t->stamp_unchecked = 1;
             tx_buf_mark_time(t, time_ns);
             /* Keep the on-time reference: a burst that starts late (e.g. the application ends and
              * restarts its burst while the ring still holds earlier samples) is caught up by
@@ -662,6 +723,9 @@ void m2sdr_tx_timed_reset(struct m2sdr_dev *dev)
     t->catchup = 0;
     t->late_checks = t->early_checks = 0;
     t->restamp_on_time = 0;
+    t->stamp_unchecked = 0;
+    t->held_valid = 0;
+    t->stamp_doubt = 0;
     t->ref_pending = 0;
     t->ref_nsamples = 0;
     t->started = 0;
@@ -689,6 +753,8 @@ int m2sdr_tx_timed_start_ops(struct m2sdr_dev *dev, const struct m2sdr_tx_timed_
     t->word_bytes    = word_bytes;
     t->sample_bytes  = word_bytes * params->channels;
     t->mtu           = mtu_words / params->channels;
+    t->gate_drops    = 0;
+    (void)t->ops->gate_drops(dev, &t->gate_drops);
     t->started       = 1;
     return M2SDR_ERR_OK;
 }
