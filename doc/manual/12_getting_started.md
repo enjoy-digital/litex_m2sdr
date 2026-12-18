@@ -270,7 +270,21 @@ does, then has TX underflows: 52 in 220 s, and none in 220 s with the GPU kept a
 echo on | sudo tee /sys/class/drm/card*/device/power/control
 ```
 
-The setting is lost at reboot. `auto` restores the default.
+This setting is lost at reboot. To apply it at every boot, add a udev rule, for instance
+`/etc/udev/rules.d/99-m2sdr-gpu-pm.rules`:
+
+```
+ACTION=="add|bind", SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", ATTR{class}=="0x030000", ATTR{power/control}="on"
+```
+
+Then reload the rules, or reboot:
+
+```sh
+sudo udevadm control --reload
+sudo udevadm trigger --action=add --subsystem-match=pci --attr-match=class=0x030000
+```
+
+Delete the rule, or write `auto`, to restore the default.
 
 ### PCIe lanes {#gs-lanes}
 

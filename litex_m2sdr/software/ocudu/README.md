@@ -21,14 +21,39 @@ Measured over RF cables with 30 dB attenuators against srsUE (2026-12-17):
 - FDD: 20 sessions of 20 attached, in 8 to 10 s (8 of 14 before the correction of the missed stamps in libm2sdr).
 - TCP 45.5 Mbit/s DL / 52 to 57 UL, UDP 45.1 / 34.7 (45 and 35 offered), at DL MCS 24.
 - TDD (band n39, 6 DL / 3 UL slots, DL MCS 24, default `tx_offset`): 11 sessions of 11 attached, TCP 25.5 to 26.0
-  Mbit/s DL / 18.6 to 19.2 UL, close to srsRAN Project through the SoapySDR driver (25.9 to 26.0 / 19.5).
-  UDP DL is lower: 20.5 to 23.7 Mbit/s against 26.7, not explained yet.
+  Mbit/s DL / 18.6 to 19.2 UL, UDP 26.7 to 26.8 / 19.9 to 20.1, as srsRAN Project through the SoapySDR driver.
+  The UDP DL figure needs the PDCP discard timer of 5QI 9 set to infinity, as in srsRAN Project (below).
 - At DL MCS 28 the srsUE host (Core i5-6500T) is too slow: its uplink reaches the TX gate late and is lost. The
   same happens with srsRAN Project in place of OCUDU.
 
 In AD9361 digital loopback, the downlink is on time at least 98.9 % of the time in 20 starts of 20
 in 1T1R, and 99.6 % in 6 starts of 6 in 2T2R, each channel on its own port. A 2T2R cell has not been run with a
 terminal: the NR mode of srsUE has one antenna, and it does not attach to one (nor to the same cell of srsRAN Project).
+
+### UDP above the cell capacity
+
+OCUDU gives the default bearer (5QI 9) a PDCP discard timer of 1500 ms, srsRAN Project none. When more traffic
+is offered than the cell carries, the RLC queue holds more than 1.5 s of data and discarded packets leave holes
+that the terminal waits for (t-Reordering). With 45 Mbit/s offered to a 27 Mbit/s TDD cell, the receiver got
+20.5 to 23.7 Mbit/s instead of 26.7, though the scheduler sent the same transport blocks. Below the capacity
+there is no difference. To match srsRAN Project, give 5QI 9 an infinite discard timer in the gNB configuration
+(OCUDU needs the whole entry, from its `configs/qos.yml`):
+
+```yaml
+qos:
+  - five_qi: 9
+    pdcp:
+      tx: {sn: 18, discard_timer: -1, status_report_required: false}
+      rx: {sn: 18, t_reordering: 220, out_of_order_delivery: false}
+    f1u_cu_up: {backoff_timer: 5}
+    f1u_du: {backoff_timer: 5}
+    rlc:
+      mode: am
+      am:
+        tx: {sn: 18, t-poll-retransmit: 100, max-retx-threshold: 32, poll-pdu: 16, poll-byte: -1,
+             queue-size: 16384, queue-bytes: 6172672}
+        rx: {sn: 18, t-reassembly: 20, t-status-prohibit: 10}
+```
 
 ## Build
 
