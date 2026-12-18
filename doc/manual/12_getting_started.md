@@ -259,6 +259,33 @@ The setting is lost at reboot. Make it persistent with the mechanism of the dist
 systemd unit or `cpufrequtils` for example. [Workflows](#workflows) covers the real-time setups:
 small DMA rings, interrupt pinning and isolated cores.
 
+### GPU runtime power management {#gs-gpu-pm}
+
+On a host with an Intel GPU (`i915` driver), the GPU goes in and out of runtime suspend and looks for
+displays every few seconds. On an 11th generation Core i7, this held the real-time threads of a 5G
+base station up for 1 to 2 ms. An application that writes its TX less than 1 ms ahead, as this one
+does, then has TX underflows: 52 in 220 s, and none in 220 s with the GPU kept awake:
+
+```sh
+echo on | sudo tee /sys/class/drm/card*/device/power/control
+```
+
+This setting is lost at reboot. To apply it at every boot, add a udev rule, for instance
+`/etc/udev/rules.d/99-m2sdr-gpu-pm.rules`:
+
+```
+ACTION=="add|bind", SUBSYSTEM=="pci", ATTR{vendor}=="0x8086", ATTR{class}=="0x030000", ATTR{power/control}="on"
+```
+
+Then reload the rules, or reboot:
+
+```sh
+sudo udevadm control --reload
+sudo udevadm trigger --action=add --subsystem-match=pci --attr-match=class=0x030000
+```
+
+Delete the rule, or write `auto`, to restore the default.
+
 ### PCIe lanes {#gs-lanes}
 
 PCIe Gen2 x1 is enough for 2T2R at 61.44 MSPS, with the small margin that
