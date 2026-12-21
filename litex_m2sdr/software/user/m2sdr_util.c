@@ -1952,7 +1952,7 @@ static bool dfx_bit_payload(const uint8_t *data, size_t size,
                             bool *partial, uint32_t *user_id)
 {
     static const char partial_tag[] = "PARTIAL=TRUE";
-    static const char userid_tag[]  = "UserID=0X";
+    static const char userid_tag[]  = "UserID=";
 
     size_t pos = 0;
     uint16_t length;
@@ -2000,10 +2000,13 @@ static bool dfx_bit_payload(const uint8_t *data, size_t size,
             for (size_t i = 0; i + sizeof(partial_tag) - 1 <= length; i++)
                 if (!memcmp(data + pos + i, partial_tag, sizeof(partial_tag) - 1))
                     *partial = true;
-            for (size_t i = 0; i + sizeof(userid_tag) - 1 + 8 <= length; i++)
+            /* Vivado writes "UserID=0XFFFFFFFF" by default and "UserID=C39A50F9" for a set one:
+             * strtoul takes both, and stops at the ';' that ends the value. */
+            for (size_t i = 0; i + sizeof(userid_tag) - 1 < length; i++)
                 if (!memcmp(data + pos + i, userid_tag, sizeof(userid_tag) - 1)) {
-                    char hex[9] = {0};
-                    memcpy(hex, data + pos + i + sizeof(userid_tag) - 1, 8);
+                    char hex[11] = {0};
+                    size_t n = length - i - (sizeof(userid_tag) - 1);
+                    memcpy(hex, data + pos + i + sizeof(userid_tag) - 1, n < 10 ? n : 10);
                     *user_id = (uint32_t)strtoul(hex, NULL, 16);
                 }
         }
