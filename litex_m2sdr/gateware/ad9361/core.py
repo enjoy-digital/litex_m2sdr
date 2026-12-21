@@ -160,8 +160,8 @@ class AD9361StreamCounters(LiteXModule):
 # AD9361 TX Sample Delay ----------------------------------------------------------------------------
 
 class AD9361TXSampleDelay(LiteXModule):
-    """Delays a sample stream by depth samples: a ring in LUTRAM advanced on each sample (advance).
-    o is the sample written depth advances ago (read before the write of the same cycle)."""
+    """Delays a sample stream by depth samples: a ring in RAM advanced on each sample (advance).
+    o is the sample written depth advances ago (read before the write of the same address)."""
     def __init__(self, depth=256, width=48):
         self.advance = Signal()
         self.i       = Signal(width)
@@ -169,17 +169,31 @@ class AD9361TXSampleDelay(LiteXModule):
 
         # # #
 
-        mem = Memory(width, depth)
-        wr  = mem.get_port(write_capable=True, async_read=True)
-        self.specials += mem, wr
-        addr = Signal(max=depth)
+        # Block RAM, pipelined on both sides so neither the write data nor the read reaches timing
+        # closure through the RAM's hard setup/clock-to-out at the 128-bit rfic clock (2.034 ns):
+        # - Read: a sync-read port with the output registered lets the inferred BRAM use its output
+        #   register (DO_REG) -- read clock-to-out into a pipeline register.
+        # - Write: the data is registered (i_r) so the BRAM data input (DIADI, no input register on
+        #   7-series) is driven reg->reg with zero logic; the tx_in Cat/mux LUT upstream then ends at
+        #   an ordinary FF setup instead of the BRAM's ~0.58 ns write-data setup.
+        # Both registers are advance-gated (the write only happens on advance, and tx_in is 0 in the
+        # pauses between advances -- a free-running i_r would latch stale data). Each adds one advance
+        # of delay, so the ring is depth-2 and the net delay stays depth (depth >= 3).
+        mem = Memory(width, depth - 2)
+        rd  = mem.get_port(write_capable=True, async_read=False)
+        self.specials += mem, rd
+        addr = Signal(max=depth - 2)
+        i_r  = Signal(width)
+        self.sync += If(self.advance, i_r.eq(self.i))
         self.comb += [
-            wr.adr.eq(addr),
-            wr.dat_w.eq(self.i),
-            wr.we.eq(self.advance),
-            self.o.eq(wr.dat_r),
+            rd.adr.eq(addr),
+            rd.dat_w.eq(i_r),
+            rd.we.eq(self.advance),
         ]
-        self.sync += If(self.advance, addr.eq(Mux(addr == depth - 1, 0, addr + 1)))
+        self.sync += If(self.advance,
+            self.o.eq(rd.dat_r),
+            addr.eq(Mux(addr == depth - 3, 0, addr + 1)),
+        )
 
 # AD9361 TXNRX Auto ---------------------------------------------------------------------------------
 
@@ -208,15 +222,28 @@ class AD9361TXNRXAuto(LiteXModule):
 
         # # #
 
-        # Non-zero samples (rfic), in two registered steps: the samples come straight from the TX
+        # Non-zero samples (rfic), in registered steps: the samples come straight from the TX
         # FIFO, and its block RAM, the compare and the counter below in one cycle missed the rfic
-        # clock of the USB3 builds (WNS -0.58 ns).
-        chunks     = [d[i:i + 16] for d in [self.tx_data, self.tx_data_out]
+        # clock of the USB3 builds (WNS -0.58 ns). tx_data_out is also an async LUTRAM read off a
+        # high-fanout address (AD9361TXSampleDelay), so in the 128-bit oversampling build reducing
+        # it in the same cycle missed again (WNS -1.156 ns @ 2.034 ns): register the wide words
+        # first so the read and the (chunk != 0) reduce never share a cycle. This only times TX
+        # power-up (stretched over activity_cycles + hold_cycles below), so one extra rfic cycle on
+        # the detect is immaterial; the PHY uses the unregistered samples.
+        tx_data_r     = Signal(data_width)
+        tx_data_out_r = Signal(data_width)
+        tx_valid_r    = Signal()
+        self.sync.rfic += [
+            tx_data_r.eq(self.tx_data),
+            tx_data_out_r.eq(self.tx_data_out),
+            tx_valid_r.eq(self.tx_valid),
+        ]
+        chunks     = [d[i:i + 16] for d in [tx_data_r, tx_data_out_r]
                                   for i in range(0, data_width, 16)]
         tx_chunks  = Signal(len(chunks))
         tx_nonzero = Signal()
         self.sync.rfic += [
-            tx_chunks.eq(Cat(*[self.tx_valid & (chunk != 0) for chunk in chunks])),
+            tx_chunks.eq(Cat(*[tx_valid_r & (chunk != 0) for chunk in chunks])),
             tx_nonzero.eq(tx_chunks != 0),
         ]
 
