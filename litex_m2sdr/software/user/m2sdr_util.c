@@ -1949,9 +1949,10 @@ static bool dfx_is_bit_filename(const char *filename)
  * whether its design field marks it as a partial bitstream. */
 static bool dfx_bit_payload(const uint8_t *data, size_t size,
                             const uint8_t **payload, size_t *payload_size,
-                            bool *partial)
+                            bool *partial, uint32_t *user_id)
 {
     static const char partial_tag[] = "PARTIAL=TRUE";
+    static const char userid_tag[]  = "UserID=0X";
 
     size_t pos = 0;
     uint16_t length;
@@ -1973,6 +1974,7 @@ static bool dfx_bit_payload(const uint8_t *data, size_t size,
         return false;
     tag = data[pos++];
     *partial = false;
+    *user_id = 0xffffffff; /* Vivado's default: the build did not set one. */
 
     for (;;) {
         if (tag == 'e') {
@@ -1998,6 +2000,12 @@ static bool dfx_bit_payload(const uint8_t *data, size_t size,
             for (size_t i = 0; i + sizeof(partial_tag) - 1 <= length; i++)
                 if (!memcmp(data + pos + i, partial_tag, sizeof(partial_tag) - 1))
                     *partial = true;
+            for (size_t i = 0; i + sizeof(userid_tag) - 1 + 8 <= length; i++)
+                if (!memcmp(data + pos + i, userid_tag, sizeof(userid_tag) - 1)) {
+                    char hex[9] = {0};
+                    memcpy(hex, data + pos + i + sizeof(userid_tag) - 1, 8);
+                    *user_id = (uint32_t)strtoul(hex, NULL, 16);
+                }
         }
         pos += length;
         if (pos == size)
@@ -2050,11 +2058,40 @@ static const char *dfx_rm_name(uint32_t rm_id)
     }
 }
 
-static void dfx_status(void)
+/* Open the board and identify its static design: FNV-1a of the SoC identifier, which holds the
+ * build time (dfx_static_id() of gateware/dfx.py; USERID of the bitstreams of that build). Refuses
+ * an image without the DFX datapath: its registers are not there. */
+static struct m2sdr_dev *dfx_open(uint32_t *static_id, char *ident, size_t ident_size)
 {
     struct m2sdr_dev *conn = m2sdr_open_dev();
+    struct m2sdr_capabilities caps;
+
+    if (m2sdr_get_capabilities(conn, &caps) != 0 ||
+        m2sdr_get_identifier(conn, ident, ident_size) != M2SDR_ERR_OK) {
+        fprintf(stderr, "Failed to read the capabilities and the identifier of the board\n");
+        m2sdr_close_dev(conn);
+        exit(1);
+    }
+    if (!((caps.features >> CSR_CAPABILITY_FEATURES_DFX_OFFSET) & 1)) {
+        fprintf(stderr, "The running image has no DFX datapath for this software (%s).\n"
+            "Build it with --with-dfx from the same sources as this tool.\n", ident);
+        m2sdr_close_dev(conn);
+        exit(1);
+    }
+    *static_id = 0x811c9dc5;
+    for (const char *c = ident; *c; c++)
+        *static_id = (*static_id ^ (uint8_t)*c) * 0x01000193;
+    return conn;
+}
+
+static void dfx_status(void)
+{
+    char ident[256];
+    uint32_t static_id;
+    struct m2sdr_dev *conn = dfx_open(&static_id, ident, sizeof(ident));
     uint32_t status = m2sdr_read32(conn, CSR_ICAP_BITSTREAM_STATUS_ADDR);
 
+    printf("Static ID        : 0x%08" PRIx32 " (%s)\n", static_id, ident);
     printf("DFX status       : %s%s%s\n",
         (status & DFX_STATUS_BUSY) ? "busy" : "idle",
         (status & DFX_STATUS_DONE) ? ", complete" : "",
@@ -2088,6 +2125,9 @@ static void dfx_load(const char *filename)
     size_t word_count;
     bool partial;
     uint32_t status;
+    uint32_t user_id;
+    uint32_t static_id;
+    char ident[256];
     double deadline;
 
     file_data = dfx_read_file(filename, &file_size);
@@ -2096,7 +2136,7 @@ static void dfx_load(const char *filename)
     /* Only a .bit header proves a partial: a full bitstream sent to ICAP would
      * overwrite the static shell, PCIe included, and drop the host link. */
     if (!dfx_is_bit_filename(filename) ||
-        !dfx_bit_payload(file_data, file_size, &payload, &payload_size, &partial)) {
+        !dfx_bit_payload(file_data, file_size, &payload, &payload_size, &partial, &user_id)) {
         fprintf(stderr, "'%s' is not a Vivado .bit file\n", filename);
         free(file_data);
         exit(1);
@@ -2112,7 +2152,18 @@ static void dfx_load(const char *filename)
         exit(1);
     }
 
-    conn = m2sdr_open_dev();
+    conn = dfx_open(&static_id, ident, sizeof(ident));
+    /* A partial only fits the static design it was implemented in: elsewhere it would break
+     * routes of the static part. */
+    if (user_id != static_id) {
+        fprintf(stderr, "'%s' was built for another full image (static ID 0x%08" PRIx32 "%s).\n"
+            "The board runs 0x%08" PRIx32 " (%s).\n"
+            "scripts/dfx_rm_build.py shows the build of the board and rebuilds the module for it.\n",
+            filename, user_id, (user_id == 0xffffffff) ? ", none set" : "", static_id, ident);
+        free(file_data);
+        m2sdr_close_dev(conn);
+        exit(1);
+    }
     status = m2sdr_read32(conn, CSR_ICAP_BITSTREAM_STATUS_ADDR);
     if (status & DFX_STATUS_BUSY) {
         fprintf(stderr, "A DFX transfer is already active\n");

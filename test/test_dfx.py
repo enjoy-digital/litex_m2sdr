@@ -84,7 +84,7 @@ def test_dfx_rm_tcl_implements_only_the_rm_in_the_locked_static():
 
 @pytest.mark.parametrize("oversampling, width", [(False, 64), (True, 128)])
 def test_dfx_rm_build_reads_the_image_contract(tmp_path, oversampling, width):
-    import importlib.util, json
+    import importlib.util
     spec = importlib.util.spec_from_file_location("dfx_rm_build",
         os.path.join(os.path.dirname(__file__), "..", "scripts", "dfx_rm_build.py"))
     script = importlib.util.module_from_spec(spec)
@@ -92,9 +92,10 @@ def test_dfx_rm_build_reads_the_image_contract(tmp_path, oversampling, width):
 
     build = tmp_path / "img"
     (build / "gateware").mkdir(parents=True)
-    argv = ["litex_m2sdr.py", "--with-dfx"] + (["--with-rfic-oversampling"] if oversampling else [])
-    (build / "build_info.json").write_text(json.dumps(
-        {"command": {"argv": argv}, "platform": {"device": "xc7a200tsbg484-3"}}))
+    from litex_m2sdr.gateware.dfx import dfx_static_id, write_dfx_manifest
+    with pytest.raises(SystemExit):                    # Not a finished DFX build.
+        script.image_contract(str(build))
+    write_dfx_manifest(str(build / "gateware"), "img", "ident / built on now", "xc7a200tsbg484-3", width)
     (build / "gateware" / "img.bit").write_bytes(b"\x00\x09img;PARTIAL=FALSE;Version=2024.2\x00")
     with pytest.raises(SystemExit):                    # No locked static checkpoint yet.
         script.image_contract(str(build))
@@ -102,6 +103,23 @@ def test_dfx_rm_build_reads_the_image_contract(tmp_path, oversampling, width):
         (build / "gateware" / f"img_{suffix}").write_bytes(b"")
     contract = script.image_contract(str(build))
     assert (contract["data_width"], contract["vivado"], contract["part"]) == (width, "2024.2", "xc7a200tsbg484-3")
+    # The build of a board is found by the static ID the board reports, no path to give.
+    static_id = f"0x{dfx_static_id('ident / built on now'):08x}"
+    assert contract["static_id"] == static_id
+    assert script.find_image(static_id, pattern=str(tmp_path / "*")) == str(build)
+    assert script.find_image("0x00000000", pattern=str(tmp_path / "*")) is None
+
+
+def test_dfx_static_id_is_in_the_header_of_every_bitstream():
+    from litex_m2sdr.gateware.dfx import dfx_rm_tcl, dfx_static_id
+
+    assert dfx_static_id("a") == 0xe40c292c            # FNV-1a 32, same as m2sdr_util dfx-load.
+    soc = _load_soc_module().BaseSoC(variant="m2", with_pcie=True, with_dfx=True)
+    userid = f"BITSTREAM.CONFIG.USERID 0x{dfx_static_id(soc.dfx_ident):08x}"
+    assert "built on" in soc.dfx_ident                 # Unique per build.
+    assert any(userid in line for line in soc.platform.toolchain.pre_optimize_commands)   # Full image.
+    assert any(userid in line for line in soc.platform.toolchain.additional_commands)     # Its partials.
+    assert any("USERID 0x0000002a" in line for line in dfx_rm_tcl("img", "x", ["rm.v"], "xc7a200tsbg484-3", 64, static_id=42))
 
 
 @pytest.mark.parametrize("width", [64, 128])

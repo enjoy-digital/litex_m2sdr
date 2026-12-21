@@ -759,8 +759,15 @@ m2sdr_util reg-write <rfic_dfx_control address> 0x00280042
 m2sdr_record -d /dev/m2sdr1 records.bin
 ```
 
-The register write enables the detector with k = 4 and a threshold of 40. The address of
-`rfic_dfx_control` is in the `csr.h` of the build ([Locations that move](#soc-csr-moving)).
+The register write enables the detector with k = 4 and a threshold of 40. `rfic_dfx_control` is
+at `0x18800` in every DFX build.
+
+A partial bitstream only fits the full image it was implemented in. The tools check this
+themselves, with the static ID: a 32-bit hash of the SoC identifier, which holds the build time
+and so differs for every full build. The build writes it as `USERID` in the header of the full
+bitstream and of each partial bitstream. `dfx-status` shows the static ID of the running image,
+and `dfx-load` refuses a partial bitstream whose ID differs. Both refuse an image without the
+`dfx` capability bit.
 
 ### Building {#streaming-dfx-build}
 
@@ -778,12 +785,18 @@ without placing or routing the static part again. It writes the partial bitstrea
 Vivado version matches the image, timing is met and the static part is proven identical.
 
 ```sh
-./scripts/dfx_rm_build.py build/<build> --name mydsp my_dsp.v
+./scripts/dfx_rm_build.py                        # Show the full build of the connected board.
+./scripts/dfx_rm_build.py --name mydsp my_dsp.v  # Build a module for it.
 ```
 
-A JSON file next to the partial bitstream records the hash of the full image it fits. Keep the
-full image and its partial bitstreams together; a new full build is a new static part, and the
-partial bitstreams of the previous one no longer fit.
+The script reads the static ID of the connected board and uses the build under `build/` whose
+`<build>_dfx.json` has the same ID, so the module always fits the image the board runs. It prints
+the full bitstream and the locked static checkpoint of that build. `--image <build directory>`
+names a build that is elsewhere, or works without a board.
+
+A JSON file next to the partial bitstream records the static ID and the hash of the full image
+it fits. A new full build is a new static part: the partial bitstreams of the previous one are
+refused by `dfx-load` and have to be built again.
 
 ## Packets for VRT {#streaming-vrt}
 

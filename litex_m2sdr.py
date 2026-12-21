@@ -19,7 +19,7 @@ from litex_m2sdr        import _io_baseboard
 from litex_m2sdr.boards import BOARD_NAMES, get_board, load_board_module
 from litex_m2sdr.soc    import *
 from litex_m2sdr.soc    import BaseSoC, get_rfic_clk_freq, get_eth_phy_kwargs
-from litex_m2sdr.gateware.dfx import DEFAULT_DFX_PBLOCK, validate_dfx_pblock
+from litex_m2sdr.gateware.dfx import DEFAULT_DFX_PBLOCK, validate_dfx_pblock, write_dfx_manifest
 
 from litex_m2sdr.software import generate_litepcie_software
 
@@ -391,6 +391,8 @@ def main():
     if args.toolchain in ["openxc7", "trellis"]:
         build_kwargs.update(seed=args.nextpnr_seed)
     builder.build(build_name=get_build_name(), run=args.build, **build_kwargs)
+    if args.with_dfx and args.build:
+        write_dfx_manifest(builder.gateware_dir, get_build_name(), soc.dfx_ident, soc.platform.device, soc.dfx_data_width)
 
     # Generate LitePCIe Driver.
     generate_litepcie_software(soc, args.software_dir, use_litepcie_software=args.driver)

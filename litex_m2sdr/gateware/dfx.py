@@ -4,6 +4,7 @@
 # Copyright (c) 2024-2026 Enjoy-Digital <enjoy-digital.fr>
 # SPDX-License-Identifier: BSD-2-Clause
 
+import json
 import os
 import re
 
@@ -306,7 +307,36 @@ class DFXRFICDatapath(LiteXModule):
             ]
 
 
-def dfx_rm_tcl(build_name, rm_name, sources, part, data_width):
+def dfx_static_id(ident):
+    """32-bit identity of one static design: FNV-1a of the SoC identifier (it holds the build time).
+
+    The build writes it as USERID in the header of the full and of every partial bitstream, and
+    ``m2sdr_util dfx-load`` compares the one of a partial with the identifier of the running
+    image: a partial of another build is refused without the user naming anything.
+    """
+    h = 0x811c9dc5
+    for b in ident.encode():
+        h = ((h ^ b) * 0x01000193) & 0xffffffff
+    return h
+
+
+def dfx_manifest_path(gateware_dir, build_name):
+    return os.path.join(gateware_dir, f"{build_name}_dfx.json")
+
+
+def write_dfx_manifest(gateware_dir, build_name, ident, part, data_width):
+    """What an RM build needs from the full build (scripts/dfx_rm_build.py finds the build of the
+    connected board by ``static_id``)."""
+    with open(dfx_manifest_path(gateware_dir, build_name), "w") as f:
+        json.dump({
+            "ident":      ident,
+            "static_id":  f"0x{dfx_static_id(ident):08x}",
+            "part":       part,
+            "data_width": data_width,
+        }, f, indent=2)
+
+
+def dfx_rm_tcl(build_name, rm_name, sources, part, data_width, static_id=None):
     """Vivado Tcl implementing one RM against the locked static checkpoint.
 
     Only the RM is synthesized (out of context) and placed/routed: the static design,
@@ -330,6 +360,7 @@ def dfx_rm_tcl(build_name, rm_name, sources, part, data_width):
         "close_project",
 
         f"open_checkpoint {build_name}_static_routed.dcp",
+        *([f"set_property BITSTREAM.CONFIG.USERID 0x{static_id:08x} [current_design]"] if static_id is not None else []),
         find_cell,
         # The black box keeps the partition ports: refuse an RM built for the other width.
         f"set dfx_width [llength [get_pins -of_objects $dfx_cell -filter {{REF_PIN_NAME =~ tx_sink_data*}}]]",
@@ -359,7 +390,7 @@ def _litex_format_escape(line):
     return line.replace("{", "{{").replace("}", "}}").replace("{{build_name}}", "{build_name}")
 
 
-def add_dfx_build_commands(platform, pblock, alternate_rm_source, data_width):
+def add_dfx_build_commands(platform, pblock, alternate_rm_source, data_width, static_id=None):
     """Extend LiteX's Vivado flow: default (passthrough) config, then the alternate RM."""
 
     pblock = validate_dfx_pblock(pblock)
@@ -382,6 +413,11 @@ def add_dfx_build_commands(platform, pblock, alternate_rm_source, data_width):
         "set_property CONTAIN_ROUTING TRUE [get_pblocks pblock_rfic_dfx]",
         "set_property EXCLUDE_PLACEMENT TRUE [get_pblocks pblock_rfic_dfx]",
     ]
+    if static_id is not None:
+        # In the header of the full and of the partial bitstreams (see dfx_static_id()).
+        platform.toolchain.pre_optimize_commands += [
+            f"set_property BITSTREAM.CONFIG.USERID 0x{static_id:08x} [current_design]",
+        ]
 
     platform.toolchain.additional_commands += [
         find_cell,
@@ -400,4 +436,5 @@ def add_dfx_build_commands(platform, pblock, alternate_rm_source, data_width):
         sources    = [alternate_rm_source],
         part       = platform.device,
         data_width = data_width,
+        static_id  = static_id,
     )]

@@ -67,6 +67,7 @@ from litex_m2sdr.gateware.dfx         import (
     DFXRFICDatapath,
     M2SDRICAP,
     add_dfx_build_commands,
+    dfx_static_id,
 )
 from litex_m2sdr.gateware.rfic        import RFICDataPacketizer
 from litex_m2sdr.gateware.vrt         import VRTSignalPacketStreamer
@@ -1439,11 +1440,16 @@ class BaseSoC(SoCMini):
             data_width        = data_width,
             time              = self.time_gen.time,
         )
+        # The identifier (with its build time) names this static design: host and RM builds
+        # recognize the image and its partial bitstreams by it.
+        self.dfx_ident      = bytes(self.identifier.mem.init[:-1]).decode()
+        self.dfx_data_width = data_width
         add_dfx_build_commands(
             platform            = platform,
             pblock              = pblock,
             alternate_rm_source = os.path.join(dfx_dir, "m2sdr_dfx_datapath_loopback.v"),
             data_width          = data_width,
+            static_id           = dfx_static_id(self.dfx_ident),
         )
         self.comb += [
             tx_source.connect(self.rfic_dfx.tx_sink),

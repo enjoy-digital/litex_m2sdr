@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """Build a partial bitstream for a new DFX RM without rebuilding the static design.
 
-Takes the build directory of a full ``--with-dfx`` image and one RM (Verilog/SystemVerilog,
-top module ``m2sdr_dfx_datapath`` with a ``DATA_WIDTH`` parameter). Only the RM is
-synthesized and placed/routed, inside the locked ``*_static_routed.dcp`` of that build.
-The partial is accepted only if the Vivado version matches the image, timing is met and
-``pr_verify -full_check`` proves the static part identical to the full build.
+Takes one RM (Verilog/SystemVerilog, top module ``m2sdr_dfx_datapath`` with a ``DATA_WIDTH``
+parameter) and the full ``--with-dfx`` build it is for. Only the RM is synthesized and
+placed/routed, inside the locked ``*_static_routed.dcp`` of that build. The partial is accepted
+only if the Vivado version matches the image, timing is met and ``pr_verify -full_check`` proves
+the static part identical to the full build.
+
+The full build is the one of the connected board: its static ID (``m2sdr_util dfx-status``) is
+looked up in the ``*_dfx.json`` of the builds under ``build/``. ``--image`` names another build.
+Without sources, the script only shows that build and its files.
 
     source /opt/Xilinx/Vivado/2024.2/settings64.sh
-    ./scripts/dfx_rm_build.py build/litex_m2sdr_m2_pcie_x4_rfic_oversampling_dfx \\
-        --name mydsp my_dsp.v
+    ./scripts/dfx_rm_build.py                        # Which full build does the board run?
+    ./scripts/dfx_rm_build.py --name mydsp my_dsp.v
 """
 
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -20,9 +25,10 @@ import re
 import subprocess
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+sys.path.insert(0, ROOT)
 
-from litex_m2sdr.gateware.dfx import dfx_rm_tcl
+from litex_m2sdr.gateware.dfx import dfx_manifest_path, dfx_rm_tcl
 
 
 def sha256(path):
@@ -30,15 +36,35 @@ def sha256(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def board_static_id():
+    """Static ID of the image the connected board runs (None: no board, or no DFX image)."""
+    util = os.path.join(ROOT, "litex_m2sdr", "software", "user", "m2sdr_util")
+    try:
+        out = subprocess.run([util if os.path.exists(util) else "m2sdr_util", "dfx-status"],
+            capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.search(r"Static ID\s*:\s*(0x[0-9a-f]{8})", out)
+    return match.group(1) if match else None
+
+
+def find_image(static_id, pattern=os.path.join(ROOT, "build", "*")):
+    """Build directory whose full DFX image has this static ID."""
+    for path in sorted(glob.glob(os.path.join(pattern, "gateware", "*_dfx.json"))):
+        with open(path) as f:
+            if json.load(f).get("static_id") == static_id:
+                return os.path.dirname(os.path.dirname(path))
+    return None
+
+
 def image_contract(build_dir):
-    """What the static design fixes: name, part, datapath width, Vivado version."""
+    """What the static design fixes: name, part, datapath width, static ID, Vivado version."""
     build_name = os.path.basename(os.path.normpath(build_dir))
-    with open(os.path.join(build_dir, "build_info.json")) as f:
-        info = json.load(f)
-    argv = info["command"]["argv"]
-    if "--with-dfx" not in argv:
-        raise SystemExit(f"{build_dir} is not a --with-dfx build")
     gateware = os.path.abspath(os.path.join(build_dir, "gateware"))
+    if not os.path.exists(dfx_manifest_path(gateware, build_name)):
+        raise SystemExit(f"{build_dir} is not a finished --with-dfx build (no {build_name}_dfx.json)")
+    with open(dfx_manifest_path(gateware, build_name)) as f:
+        info = json.load(f)
     for suffix in ("static_routed.dcp", "passthrough_routed.dcp"):
         path = os.path.join(gateware, f"{build_name}_{suffix}")
         if not os.path.exists(path):
@@ -49,9 +75,10 @@ def image_contract(build_dir):
     return {
         "build_name": build_name,
         "gateware":   gateware,
-        "part":       info["platform"]["device"],
-        # Same rule as litex_m2sdr.py: the oversampling datapath is 128-bit.
-        "data_width": 128 if "--with-rfic-oversampling" in argv else 64,
+        "ident":      info["ident"],
+        "static_id":  info["static_id"],
+        "part":       info["part"],
+        "data_width": info["data_width"],
         "vivado":     version.group(1) if version else None,
     }
 
@@ -78,12 +105,29 @@ def accepted(log, timing_report):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("build_dir", help="build directory of the full --with-dfx image")
-    parser.add_argument("--name", required=True, help="RM name, used in output files ([a-z][a-z0-9_]*)")
-    parser.add_argument("sources", nargs="+", help="RM Verilog/SystemVerilog sources")
+    parser.add_argument("--image", help="build directory of the full --with-dfx image (default: the one the connected board runs)")
+    parser.add_argument("--name", help="RM name, used in output files ([a-z][a-z0-9_]*)")
+    parser.add_argument("sources", nargs="*", help="RM Verilog/SystemVerilog sources")
     args = parser.parse_args(argv)
 
-    image = image_contract(args.build_dir)
+    build_dir = args.image
+    if build_dir is None:
+        static_id = board_static_id()
+        if static_id is None:
+            raise SystemExit("no board with a DFX image found (m2sdr_util dfx-status): name the build with --image")
+        build_dir = find_image(static_id)
+        if build_dir is None:
+            raise SystemExit(f"the board runs static design {static_id}, but no build under build/ has it: "
+                "name its build directory with --image, or build and flash a new full image")
+    image = image_contract(build_dir)
+    print(f"Full image   : {os.path.join(image['gateware'], image['build_name'])}.bit")
+    print(f"Static part  : {os.path.join(image['gateware'], image['build_name'])}_static_routed.dcp")
+    print(f"Static ID    : {image['static_id']} ({image['ident']})")
+    print(f"Datapath     : {image['data_width']}-bit, {image['part']}, Vivado {image['vivado']}")
+    if not args.sources:
+        return
+    if not args.name:
+        parser.error("--name is required with sources")
     if args.name in ("passthrough", "static"):
         raise SystemExit(f"--name {args.name} would overwrite an output of the full build")
     tool = vivado_version()
@@ -94,7 +138,8 @@ def main(argv=None):
     rm = f"{build_name}_{args.name}"
     tcl = os.path.join(gateware, f"{rm}_rm.tcl")
     with open(tcl, "w") as f:
-        f.write("\n".join(dfx_rm_tcl(build_name, args.name, args.sources, image["part"], image["data_width"])) + "\n")
+        f.write("\n".join(dfx_rm_tcl(build_name, args.name, args.sources, image["part"], image["data_width"],
+            static_id=int(image["static_id"], 16))) + "\n")
     partial = os.path.join(gateware, f"{rm}_partial.bit")
     for path in (partial, partial[:-4] + ".bin"):
         if os.path.exists(path):
@@ -115,6 +160,7 @@ def main(argv=None):
 
     manifest = {
         "rm": args.name,
+        "static_id": image["static_id"],
         "data_width": image["data_width"],
         "vivado": tool,
         "partial_bit": {"file": os.path.basename(partial), "sha256": sha256(partial)},
