@@ -8,6 +8,7 @@
 
 import glob
 import os
+import subprocess
 import sys
 
 from migen import *
@@ -73,6 +74,27 @@ from litex_m2sdr.gateware.sata        import (
 
 # Supports 128-word host-buffer records plus Etherbone address/header margin.
 ETH_ETHERBONE_BUFFER_DEPTH = 160
+
+# Gateware Revision --------------------------------------------------------------------------------
+
+def get_git_revision(repo=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))):
+    """Commit the gateware is built from, stored in the SoC identifier for the host tools to check.
+
+    Same rule as the user tools' Makefile: a tree synced by scripts/remote_dev.py has no .git and
+    carries the revision in .git-revision; otherwise HEAD plus -dirty for tracked edits.
+    """
+    try:
+        with open(os.path.join(repo, ".git-revision")) as f:
+            return f.read().strip()
+    except OSError:
+        pass
+    try:
+        revision = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    dirty = subprocess.run(["git", "-C", repo, "diff", "--quiet", "HEAD", "--"]).returncode != 0
+    return revision + ("-dirty" if dirty else "")
 
 # RFIC Clock Policy --------------------------------------------------------------------------------
 
@@ -281,7 +303,7 @@ class BaseSoC(SoCMini):
 
         self.csr_map = {**self.csr_map, **board.check_csr_map(self.csr_map)} # Board CSR locations.
         SoCMini.__init__(self, platform, sys_clk_freq,
-            ident             = f"{board.ident()} / built on",
+            ident             = f"{board.ident()} / git {get_git_revision()} / built on",
             ident_version     = True,
             csr_address_width = board.csr_address_width,
         )
