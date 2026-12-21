@@ -415,3 +415,17 @@ def test_m2_pcie_lanes_are_placed_on_their_m2_pins(lanes):
             locs[lane] = command.split()[2]
     expected = ["GTPE2_CHANNEL_X0Y7", "GTPE2_CHANNEL_X0Y5", "GTPE2_CHANNEL_X0Y6", "GTPE2_CHANNEL_X0Y4"]
     assert [locs[lane] for lane in range(lanes)] == expected[:lanes]
+
+
+def test_identifier_carries_git_revision(tmp_path):
+    soc_mod = _load_soc_module()
+    revision = soc_mod.get_git_revision()
+    assert revision == "unknown" or len(revision.split("-")[0]) == 40
+
+    # A tree synced by scripts/remote_dev.py has no .git; .git-revision wins.
+    (tmp_path / ".git-revision").write_text("0123abc-dirty\n")
+    assert soc_mod.get_git_revision(str(tmp_path)) == "0123abc-dirty"
+    assert soc_mod.get_git_revision(str(tmp_path / "missing")) == "unknown"
+
+    soc = soc_mod.BaseSoC(with_pcie=True)
+    assert f" / git {revision} / built on " in soc.constants["CONFIG_IDENTIFIER"]

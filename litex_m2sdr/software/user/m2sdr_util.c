@@ -30,6 +30,7 @@
 #include "liblitepcie.h"
 #include "libm2sdr.h"
 #include "m2sdr.h"
+#include "soc.h"
 #include "m2sdr_cli.h"
 
 #include "m2sdr_config.h"
@@ -1365,6 +1366,31 @@ static bool icap_read(void *conn, uint32_t reg, uint32_t *value)
     return true;
 }
 
+/* The tools are built against one bitstream's csr.h/soc.h; another bitstream can move or drop
+ * the registers they use. Compare the board's identifier with the one in those headers. */
+static void print_gateware_revision(const char *identifier)
+{
+    char board[64];
+    bool has_board = m2sdr_cli_identifier_git_revision(identifier, board, sizeof(board)) == 0;
+
+    printf("Gateware Git     : %s\n",
+        has_board ? board : "not stored (bitstream predates the revision in its identifier)");
+#ifdef CONFIG_IDENTIFIER
+    char tools[64];
+    bool same_commit = has_board &&
+        m2sdr_cli_identifier_git_revision(CONFIG_IDENTIFIER, tools, sizeof(tools)) == 0 &&
+        strcmp(board, tools) == 0 && strcmp(board, "unknown") != 0 && !strstr(board, "-dirty");
+
+    if (strcmp(identifier, CONFIG_IDENTIFIER) == 0)
+        printf("Tools/Gateware   : match (tools built against this bitstream's headers)\n");
+    else if (same_commit)
+        printf("Tools/Gateware   : same commit, different build (check the build options match)\n");
+    else
+        printf("Tools/Gateware   : MISMATCH, tools built against \"%s\"; "
+               "rebuild them with this bitstream's csr.h/soc.h\n", CONFIG_IDENTIFIER);
+#endif
+}
+
 static void info(void)
 {
     unsigned char soc_identifier[256];
@@ -1383,6 +1409,7 @@ static void info(void)
         exit(1);
     }
     printf("SoC Identifier   : %s.\n", soc_identifier);
+    print_gateware_revision((const char *)soc_identifier);
 
 #ifdef CSR_CAPABILITY_BASE
     struct m2sdr_capabilities caps;

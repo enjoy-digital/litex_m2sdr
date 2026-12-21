@@ -1357,8 +1357,37 @@ static int test_tx_timed(void)
     return 0;
 }
 
+static int test_identifier_git_revision(void)
+{
+    char rev[64];
+    char small[8];
+
+    if (m2sdr_cli_identifier_git_revision(
+            "LiteX-M2SDR SoC / m2 variant / git 0b20cce0123456789abcdef0123456789abcdef0-dirty / built on 2026-11-17 10:00:00",
+            rev, sizeof(rev)) != 0 ||
+        strcmp(rev, "0b20cce0123456789abcdef0123456789abcdef0-dirty") != 0)
+        return -1;
+    if (m2sdr_cli_identifier_git_revision("LiteX-M2SDR SoC / m2 variant / git unknown / built on 2026", rev, sizeof(rev)) != 0 ||
+        strcmp(rev, "unknown") != 0)
+        return -1;
+    /* Bitstreams built before the revision was stored. */
+    if (m2sdr_cli_identifier_git_revision("LiteX-M2SDR SoC / m2 variant / built on 2026-11-14 09:24:21", rev, sizeof(rev)) != -1)
+        return -1;
+    if (m2sdr_cli_identifier_git_revision("x / git  / built on", rev, sizeof(rev)) != -1)
+        return -1;
+    if (m2sdr_cli_identifier_git_revision("x / git 0123456789 / built on", small, sizeof(small)) != -1)
+        return -1;
+    if (m2sdr_cli_identifier_git_revision(NULL, rev, sizeof(rev)) != -1)
+        return -1;
+    return 0;
+}
+
 int main(void)
 {
+    if (test_identifier_git_revision() != 0) {
+        fprintf(stderr, "test_identifier_git_revision failed\n");
+        return 1;
+    }
     if (test_tx_timed() != 0) {
         fprintf(stderr, "test_tx_timed failed\n");
         return 1;

@@ -28,6 +28,7 @@ struct m2sdr_cli_device {
 };
 
 void m2sdr_cli_handle_version(int argc, char **argv);
+int m2sdr_cli_identifier_git_revision(const char *identifier, char *revision, size_t len);
 void m2sdr_cli_device_init(struct m2sdr_cli_device *dev);
 int m2sdr_cli_handle_device_option(struct m2sdr_cli_device *dev, int opt, const char *optarg);
 int m2sdr_cli_set_device_id(struct m2sdr_cli_device *dev, const char *device_id);

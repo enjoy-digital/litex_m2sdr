@@ -25,6 +25,28 @@ void m2sdr_cli_handle_version(int argc, char **argv)
     exit(0);
 }
 
+/* Gateware commit from a SoC identifier ("... / git <revision> / built on ...").
+ * Returns 0 and copies it, or -1 if the identifier has none (bitstreams built
+ * before the revision was stored) or it does not fit. */
+int m2sdr_cli_identifier_git_revision(const char *identifier, char *revision, size_t len)
+{
+    const char *start;
+    size_t n;
+
+    if (!identifier || !revision || len == 0)
+        return -1;
+    start = strstr(identifier, " / git ");
+    if (!start)
+        return -1;
+    start += strlen(" / git ");
+    n = strcspn(start, " ");
+    if (n == 0 || n >= len)
+        return -1;
+    memcpy(revision, start, n);
+    revision[n] = '\0';
+    return 0;
+}
+
 void m2sdr_cli_device_init(struct m2sdr_cli_device *dev)
 {
     if (!dev)
