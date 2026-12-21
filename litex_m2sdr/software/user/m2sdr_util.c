@@ -2171,7 +2171,12 @@ static void dfx_load(const char *filename)
         exit(1);
     }
 
-    status = icap_read(conn, ICAP_STAT_REG);
+    if (!icap_read(conn, ICAP_STAT_REG, &status)) {
+        fprintf(stderr, "ICAP status read timed out; region remains isolated\n");
+        free(file_data);
+        m2sdr_close_dev(conn);
+        exit(1);
+    }
     printf("ICAP status      : 0x%08" PRIx32 "\n", status);
     if (status & (ICAP_STAT_CRC_ERROR | ICAP_STAT_ID_ERROR | ICAP_STAT_DEC_ERROR)) {
         fprintf(stderr, "ICAP rejected the partial bitstream (STAT=0x%08" PRIx32 "); region remains isolated\n",

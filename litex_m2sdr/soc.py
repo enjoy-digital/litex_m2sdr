@@ -138,6 +138,7 @@ class BaseSoC(SoCMini):
         "pcie_dma1"        : 57, # Extra DMA channels (--pcie-dmas): fixed locations, after the
         "pcie_dma2"        : 58, # board locations 50-56 (see boards/base.py).
         "pcie_dma3"        : 59,
+        "rfic_dfx"         : 49, # DFX partition (--with-dfx): fixed location, part of the superset csr.h.
         "ptm_requester"    : 34,
 
         # Eth.

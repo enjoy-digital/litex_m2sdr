@@ -238,8 +238,8 @@ depends on `main`.
 
 These addresses were read on elaborations of the script with PCIe, Ethernet, USB3, SATA and two
 DMA channels. In a White Rabbit build the `pps_in` registers are absent. A DFX build reserves the
-second DMA channel (`pcie_dma1`, fixed location) and places `rfic_dfx` in the next free location
-after `pps_in`: `0x16800`, or `0x17000` with SATA.
+second DMA channel (`pcie_dma1`) and adds `rfic_dfx`, both at fixed locations: `rfic_dfx` is at
+location 49, `0x18800`.
 
 `main` holds the registers that the SoC declares itself. `main_sata_streamer_control` is its
 first register in a SATA build. With `--with-eth-vrt`, `main_eth_rx_mode` comes first, at
