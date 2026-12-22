@@ -70,7 +70,7 @@ def test_txnrx_auto_short_zero_run_inside_burst_stays_on():
         110: (0, 1, 0x1),
         200: (0, 0, 0),
     })
-    assert all(trace[58:200])          # On after the compare (2 stages), counter and sync stages.
+    assert all(trace[59:200])          # On after the registered words, compare, counter and sync stages.
 
 
 def test_txnrx_auto_stays_on_until_delayed_samples_are_out():
@@ -80,7 +80,7 @@ def test_txnrx_auto_stays_on_until_delayed_samples_are_out():
         100: (0, 1, 0,   0x1),  # Burst over at the input, its end still leaving the delay.
         250: (0, 1, 0,   0),    # Out.
     })
-    assert all(trace[58:250])
+    assert all(trace[59:250])
     off = trace.index(0, 250)
     assert 250 + 20 <= off <= 250 + 20 + 8 + 8, off # hold + activity stretch + sync stages.
 
