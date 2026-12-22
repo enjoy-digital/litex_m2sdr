@@ -18,6 +18,9 @@ The LiteX M2 SDR project is actively under development. We maintain this changel
 
 [> 2026 Q4 to date (Oct - Dec)
 ------------------------------
+**OCUDU Radio Plugin (Prototype)**
+- `litex_m2sdr/software/ocudu/`: `libocudu_radio_m2sdr.so`, a radio for the OCUDU 5G base station (`device_driver: m2sdr`), built on `libm2sdr` only: RX timestamps on the sample grid, TX through the timed TX stream. Run with srsUE in 1T1R at 23.04 MSPS, FDD and TDD; 2T2R checked in loopback only.
+
 **libm2sdr: Timed TX Stream**
 - `m2sdr_tx_timed_start()` / `m2sdr_tx_timed_write()` / `m2sdr_tx_timed_write_fn()`: continuous timed TX through the hardware gate (PCIe, USB3) for native applications, the supervision the SoapySDR driver had on its own: one stamp per burst, overlapping and gapped timed writes, bursts too late to be met dropped, and a check of where the next sample airs that catches a late stream up and stamps it again (strict mode for a terminal). The board time of the check comes from `m2sdr_sync_rx()` with the RX sample grid, or from `m2sdr_tx_timed_set_rx_time()`. `m2sdr_tx_timed_get_stats()` counts the late writes, catch-ups and new stamps.
 - SoapySDR: the hardware timed TX goes through it; its own copy of the logic is removed.
