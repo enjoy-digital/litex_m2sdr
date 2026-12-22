@@ -1088,12 +1088,20 @@
       "reset": 0,
       "size": 1,
       "values": []
+     },
+     {
+      "description": "TX/RX datapath Dynamic Function eXchange is present.",
+      "name": "dfx",
+      "offset": 19,
+      "reset": 0,
+      "size": 1,
+      "values": []
      }
     ],
     "name": "features",
     "offset": 4,
     "reset": null,
-    "size": 19
+    "size": 20
    },
    {
     "access": "ro",

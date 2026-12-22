@@ -62,6 +62,13 @@ from litex_m2sdr.gateware.led         import StatusLed
 from litex_m2sdr.gateware.measurement import MultiClkMeasurement
 from litex_m2sdr.gateware.gpio        import GPIO
 from litex_m2sdr.gateware.loopback    import TXRXLoopback
+from litex_m2sdr.gateware.dfx         import (
+    DEFAULT_DFX_PBLOCK,
+    DFXRFICDatapath,
+    M2SDRICAP,
+    add_dfx_build_commands,
+    dfx_static_id,
+)
 from litex_m2sdr.gateware.rfic        import RFICDataPacketizer
 from litex_m2sdr.gateware.vrt         import VRTSignalPacketStreamer
 from litex_m2sdr.gateware.usb3        import USB3_VID, USB3_PID
@@ -132,6 +139,7 @@ class BaseSoC(SoCMini):
         "pcie_dma1"        : 57, # Extra DMA channels (--pcie-dmas): fixed locations, after the
         "pcie_dma2"        : 58, # board locations 50-56 (see boards/base.py).
         "pcie_dma3"        : 59,
+        "rfic_dfx"         : 49, # DFX partition (--with-dfx): fixed location, part of the superset csr.h.
         "ptm_requester"    : 34,
 
         # Eth.
@@ -192,6 +200,8 @@ class BaseSoC(SoCMini):
         with_gpio              = False,
         pps_input              = "m2",
         with_rfic_oversampling = False,
+        with_dfx               = False,
+        dfx_pblock             = DEFAULT_DFX_PBLOCK,
         toolchain              = None,
         pcie_ip_sources        = None,
         board                  = None,
@@ -216,6 +226,10 @@ class BaseSoC(SoCMini):
             toolchain         = toolchain,
         )
         pcie_dmas = max(pcie_dmas, board.chain_count) # One PCIe DMA per RFIC chain.
+        if with_dfx:
+            if board.chain_count > 1:
+                raise ValueError("--with-dfx uses PCIe DMA1 as side band: not available on multi-chain boards.")
+            pcie_dmas = max(pcie_dmas, 2) # DMA1: side band of the reconfigurable datapath.
 
         if pps_input in ("tp1", "tp2") and with_gpio:
             raise ValueError("PPS input on TP1/TP2 cannot be used with --with-gpio.")
@@ -392,6 +406,9 @@ class BaseSoC(SoCMini):
             rfic_streams   = board.rfic_streams,
             sample_bits    = board.sample_bits,
             pcie_dmas      = pcie_dmas,
+
+            # Dynamic Function eXchange Capabilities.
+            dfx_enabled    = with_dfx,
             jtagbone       = with_jtagbone,
             eth_sfp        = eth_sfp,
             wr_sfp         = capability_wr_sfp,
@@ -434,7 +451,7 @@ class BaseSoC(SoCMini):
 
         # ICAP -------------------------------------------------------------------------------------
 
-        self.icap = board.create_icap(self, sys_clk_freq)
+        self.icap = M2SDRICAP() if with_dfx else board.create_icap(self, sys_clk_freq)
         if self.icap is not None:
             self.icap.add_reload()
 
@@ -901,12 +918,17 @@ class BaseSoC(SoCMini):
         # PCIe DMA k.
         self.add_rfic_chains(chains[1:], with_pcie=with_pcie)
 
-        self.add_rfic_datapath(
+        rfic_datapath = dict(
             rfic_sink   = rfic.sink,                     # Processed TX samples -> RFIC.
             rfic_source = rfic.source,                   # RFIC RX samples -> processing.
             tx_source   = self.txrx_loopback.tx_source,  # Host TX samples (post Header/Gate/Loopback).
             rx_sink     = self.txrx_loopback.rx_sink,    # -> Host RX (pre Loopback/Header timestamping).
         )
+        if with_dfx:
+            # The hook's processing becomes a DFX partition, swappable at runtime over ICAP.
+            self.add_rfic_dfx_datapath(platform, dfx_pblock, data_width=data_width, **rfic_datapath)
+        else:
+            self.add_rfic_datapath(**rfic_datapath)
 
         # Crossbar.
         # ---------
@@ -1399,6 +1421,52 @@ class BaseSoC(SoCMini):
             rfic_source.connect(rx_sink),
         ]
         n = getattr(self, "chain_count", 1) # DMA channels of the RFIC chains are used.
+        while hasattr(self, f"pcie_dma{n}"):
+            pcie_dma = getattr(self, f"pcie_dma{n}")
+            self.comb += pcie_dma.source.connect(pcie_dma.sink)
+            n += 1
+
+    def add_rfic_dfx_datapath(self, platform, pblock, data_width, rfic_sink, rfic_source, tx_source, rx_sink):
+        """Dynamic Function eXchange variant of add_rfic_datapath() (--with-dfx).
+
+        The default reconfigurable module (RM) is a passthrough, so the image behaves like the
+        stock design until an alternate RM is loaded with ``m2sdr_util dfx-load``.
+        """
+        dfx_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gateware", "dfx")
+        self.rfic_dfx = DFXRFICDatapath(
+            platform          = platform,
+            isolate           = self.icap.isolate,
+            default_rm_source = os.path.join(dfx_dir, "m2sdr_dfx_datapath_passthrough.v"),
+            data_width        = data_width,
+            time              = self.time_gen.time,
+        )
+        # The identifier (with its build time) names this static design: host and RM builds
+        # recognize the image and its partial bitstreams by it.
+        self.dfx_ident      = bytes(self.identifier.mem.init[:-1]).decode()
+        self.dfx_data_width = data_width
+        add_dfx_build_commands(
+            platform            = platform,
+            pblock              = pblock,
+            alternate_rm_source = os.path.join(dfx_dir, "m2sdr_dfx_datapath_loopback.v"),
+            data_width          = data_width,
+            static_id           = dfx_static_id(self.dfx_ident),
+        )
+        self.comb += [
+            tx_source.connect(self.rfic_dfx.tx_sink),
+            self.rfic_dfx.tx_source.connect(rfic_sink),
+            rfic_source.connect(self.rfic_dfx.rx_sink),
+            self.rfic_dfx.rx_source.connect(rx_sink),
+        ]
+        # Side band: DMA1 to and from the RM (--with-dfx reserves it). Without PCIe, the host never
+        # sends and RM results are discarded.
+        if hasattr(self, "pcie_dma1"):
+            self.comb += [
+                self.pcie_dma1.source.connect(self.rfic_dfx.sb_sink),
+                self.rfic_dfx.sb_source.connect(self.pcie_dma1.sink),
+            ]
+        else:
+            self.comb += self.rfic_dfx.sb_source.ready.eq(1)
+        n = 2 # Further DMA channels: looped back to the host, as in add_rfic_datapath().
         while hasattr(self, f"pcie_dma{n}"):
             pcie_dma = getattr(self, f"pcie_dma{n}")
             self.comb += pcie_dma.source.connect(pcie_dma.sink)
